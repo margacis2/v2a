@@ -1,18 +1,46 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/conversion_config.dart';
 import '../models/media_file.dart';
 import '../models/performance_stats.dart';
 import '../services/performance_monitor_service.dart';
+import '../services/storage_service.dart';
+
+enum AppThemePreference {
+  system('System'),
+  light('Light'),
+  dark('Dark'),
+  amoled('AMOLED Black');
+
+  final String label;
+  const AppThemePreference(this.label);
+}
 
 class AppStateProvider extends ChangeNotifier {
   static const String _keyThemeMode = 'v2a_theme_mode';
+  static const String _keyThemePref = 'v2a_theme_preference';
   static const String _keyOnboardingDone = 'v2a_onboarding_completed';
   static const String _keyDefaultFormat = 'v2a_default_format';
   static const String _keyDefaultBitrate = 'v2a_default_bitrate';
+  static const String _keyAutoUpdateCheck = 'v2a_auto_update_check';
 
-  ThemeMode _themeMode = ThemeMode.system;
-  ThemeMode get themeMode => _themeMode;
+  AppThemePreference _themePreference = AppThemePreference.system;
+  AppThemePreference get themePreference => _themePreference;
+
+  ThemeMode get themeMode {
+    switch (_themePreference) {
+      case AppThemePreference.light:
+        return ThemeMode.light;
+      case AppThemePreference.dark:
+      case AppThemePreference.amoled:
+        return ThemeMode.dark;
+      case AppThemePreference.system:
+        return ThemeMode.system;
+    }
+  }
+
+  bool get isAmoledBlack => _themePreference == AppThemePreference.amoled;
 
   bool _isOnboardingCompleted = false;
   bool get isOnboardingCompleted => _isOnboardingCompleted;
@@ -23,17 +51,31 @@ class AppStateProvider extends ChangeNotifier {
   int _defaultBitrate = 192;
   int get defaultBitrate => _defaultBitrate;
 
+  bool _autoCheckUpdates = true;
+  bool get autoCheckUpdates => _autoCheckUpdates;
+
   final List<MediaFile> _selectedFiles = [];
   List<MediaFile> get selectedFiles => List.unmodifiable(_selectedFiles);
 
   PerformanceStats _performanceStats = const PerformanceStats();
   PerformanceStats get performanceStats => _performanceStats;
 
+  StreamSubscription<PerformanceStats>? _statsSubscription;
+
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
-    final themeStr = prefs.getString(_keyThemeMode);
-    if (themeStr == 'light') _themeMode = ThemeMode.light;
-    if (themeStr == 'dark') _themeMode = ThemeMode.dark;
+
+    final prefStr = prefs.getString(_keyThemePref);
+    if (prefStr != null) {
+      _themePreference = AppThemePreference.values.firstWhere(
+        (t) => t.name == prefStr,
+        orElse: () => AppThemePreference.system,
+      );
+    } else {
+      final legacyStr = prefs.getString(_keyThemeMode);
+      if (legacyStr == 'light') _themePreference = AppThemePreference.light;
+      if (legacyStr == 'dark') _themePreference = AppThemePreference.dark;
+    }
 
     _isOnboardingCompleted = prefs.getBool(_keyOnboardingDone) ?? false;
 
@@ -46,27 +88,57 @@ class AppStateProvider extends ChangeNotifier {
     }
 
     _defaultBitrate = prefs.getInt(_keyDefaultBitrate) ?? 192;
+    _autoCheckUpdates = prefs.getBool(_keyAutoUpdateCheck) ?? true;
     notifyListeners();
   }
 
   void startPerformanceMonitoring() {
     final monitor = PerformanceMonitorService();
     monitor.startMonitoring();
-    monitor.statsStream.listen((stats) {
-      _performanceStats = stats;
+    _statsSubscription?.cancel();
+    _statsSubscription = monitor.statsStream.listen((stats) async {
+      final thermal = await StorageService().getThermalStatus();
+      _performanceStats = PerformanceStats(
+        appRamUsedMb: stats.appRamUsedMb,
+        totalPhysicalRamMb: stats.totalPhysicalRamMb,
+        availablePhysicalRamMb: stats.availablePhysicalRamMb,
+        systemRamUsagePercent: stats.systemRamUsagePercent,
+        processingSpeedRatio: stats.processingSpeedRatio,
+        readSpeedMbPerSec: stats.readSpeedMbPerSec,
+        elapsedTime: stats.elapsedTime,
+        estimatedRemainingTime: stats.estimatedRemainingTime,
+        thermalStatus: thermal,
+      );
       notifyListeners();
     });
   }
 
   void stopPerformanceMonitoring() {
+    _statsSubscription?.cancel();
+    _statsSubscription = null;
     PerformanceMonitorService().stopMonitoring();
   }
 
-  Future<void> setThemeMode(ThemeMode mode) async {
-    _themeMode = mode;
+  Future<void> setThemePreference(AppThemePreference preference) async {
+    _themePreference = preference;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_keyThemeMode, mode.name);
+    await prefs.setString(_keyThemePref, preference.name);
+    await prefs.setString(_keyThemeMode, themeMode.name);
     notifyListeners();
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    switch (mode) {
+      case ThemeMode.light:
+        await setThemePreference(AppThemePreference.light);
+        break;
+      case ThemeMode.dark:
+        await setThemePreference(AppThemePreference.dark);
+        break;
+      case ThemeMode.system:
+        await setThemePreference(AppThemePreference.system);
+        break;
+    }
   }
 
   Future<void> setOnboardingCompleted(bool value) async {
@@ -90,6 +162,13 @@ class AppStateProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setAutoCheckUpdates(bool enabled) async {
+    _autoCheckUpdates = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyAutoUpdateCheck, enabled);
+    notifyListeners();
+  }
+
   void setSelectedFiles(List<MediaFile> files) {
     _selectedFiles.clear();
     _selectedFiles.addAll(files);
@@ -110,5 +189,10 @@ class AppStateProvider extends ChangeNotifier {
     _selectedFiles.clear();
     notifyListeners();
   }
-}
 
+  @override
+  void dispose() {
+    _statsSubscription?.cancel();
+    super.dispose();
+  }
+}

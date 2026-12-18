@@ -27,6 +27,10 @@
 -keep class io.flutter.plugins.videoplayer.** { *; }
 -dontwarn io.flutter.plugins.videoplayer.**
 
+# App native classes & FileProvider
+-keep class com.v2a.converter.v2a.** { *; }
+-keep class androidx.core.content.FileProvider { *; }
+
 # Desugaring
 -dontwarn java.lang.invoke.**
 

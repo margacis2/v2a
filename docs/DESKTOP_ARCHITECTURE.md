@@ -1,36 +1,11 @@
-# V2A Desktop v1.2.0 — Architecture & Platform Isolation Specification
+# V2A 2.0.0 Architecture Specification (Android & Desktop)
 
 ## 1. Executive Summary
 
-**V2A Desktop v1.2.0** extends the V2A (Video-to-Audio Converter) project into a native desktop application for **Windows 10/11** and **macOS (Apple Silicon & Intel)**. 
+**V2A 2.0.0 (`2.0.0+200`)** unifies Android (`com.v2a.converter.v2a`) and native 64-bit Desktop (`com.v2a.converter.desktop`) around a shared Material 3 theme architecture, Smart Conversion Planner, authentic waveform editor, SQLite v3 persistence, audio library, and official GitHub release update checker.
 
-V2A Desktop is built using Flutter Desktop and compiles directly to native machine code (`.exe` on Windows, Mach-O `.app` on macOS). It is **not** an Electron app, web wrapper, PWA, or localhost server.
-
-### Key Identifiers
-| Property | Android (Unchanged) | Desktop (Windows / macOS) |
-|---|---|---|
-| **Application Name** | V2A | V2A |
-| **Package / App ID** | `com.v2a.converter.v2a` | `com.v2a.converter.desktop` |
-| **Version** | 1.0.0+1 | 1.2.0 |
-| **Native Harness** | `android/` (Kotlin, Gradle) | `windows/` (C++ Win32), `macos/` (Cocoa Swift/Obj-C) |
-| **Core FFmpeg Engine**| `ffmpeg_kit_flutter_new` (GPL AAR) | Native CLI Process Streaming (`ffmpeg.exe` / `ffprobe.exe`) |
-
----
-
-## 2. Absolute Android Protection Strategy
-
-The existing Android application represents a verified production-ready mobile product. To guarantee **zero Android regressions**, the following strict isolation protocols are enforced:
-
-1. **Zero Modifications to Android Directory**:
-   All 22 tracked files in `android/` (`AndroidManifest.xml`, `build.gradle.kts`, `proguard-rules.pro`, `MainActivity.kt`, drawables, and resources) remain **100% untouched**.
-2. **Android Package & Permissions Invariance**:
-   The Android package ID remains `com.v2a.converter.v2a` with all existing permissions and Media3 ExoPlayer integration intact.
-3. **Android Engine Preservation**:
-   Android conversions continue to execute through the existing `ConversionEngine` and `ffmpeg_kit_flutter_new` without changes.
-4. **Conditional Service Routing**:
-   At app initialization, the runtime checks `Platform.isAndroid`. When running on Android, existing Android UI screens and controllers load natively. On Windows and macOS, the Desktop UI Shell (`DesktopAppShell`) and `DesktopMediaEngine` are activated.
-5. **Regression Verification**:
-   The Android test suite (`test/final_features_test.dart`, `test/preset_ffmpeg_verification_test.dart`, `test/output_manager_test.dart`) must pass with 100% success after all desktop additions.
+- **Android Engine**: `ffmpeg_kit_flutter_new` (`full-gpl`) paired with `ConversionForegroundService`, Share/View intent handling, `StatFs`/thermal telemetry, and `audio_service` lock-screen playback.
+- **Desktop Engine**: Native CLI `Process.start` streaming (`ffmpeg` / `ffprobe`) with `-progress pipe:1`, POSIX signal pause/resume, and real disk capacity queries.
 
 ---
 

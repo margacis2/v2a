@@ -3,74 +3,124 @@ enum AudioFormat {
     'MP3',
     'mp3',
     'libmp3lame',
+    'mp3',
     true,
     [16, 32, 64, 96, 128, 160, 192, 224, 256, 320],
     192,
+    supportsVbr: true,
+    supportsArtwork: true,
   ),
   aac(
-    'AAC (M4A)',
+    'AAC (ADTS)',
+    'aac',
+    'aac',
+    'adts',
+    true,
+    [32, 64, 96, 128, 160, 192, 224, 256, 320],
+    192,
+    supportsVbr: true,
+    supportsArtwork: false,
+  ),
+  m4a(
+    'M4A (AAC)',
     'm4a',
     'aac',
+    'ipod',
     true,
-    [16, 32, 64, 96, 128, 160, 192, 224, 256, 320],
-    192,
+    [32, 64, 96, 128, 160, 192, 224, 256, 320],
+    256,
+    supportsVbr: true,
+    supportsArtwork: true,
   ),
   wav(
-    'WAV (Lossless PCM)',
+    'WAV (PCM)',
     'wav',
     'pcm_s16le',
+    'wav',
     false,
     [1411],
     1411,
+    supportsVbr: false,
+    supportsArtwork: false,
   ),
   flac(
     'FLAC (Lossless)',
     'flac',
     'flac',
+    'flac',
     false,
     [0],
     0,
+    supportsVbr: false,
+    supportsArtwork: true,
   ),
   opus(
-    'Opus (High Efficiency)',
+    'Opus',
     'opus',
     'libopus',
+    'opus',
     true,
-    [16, 32, 64, 96, 128, 160, 192, 224, 256, 320],
+    [16, 32, 48, 64, 96, 128, 160, 192, 224, 256, 320],
     128,
+    supportsVbr: true,
+    supportsArtwork: false,
   ),
   ogg(
     'OGG Vorbis',
     'ogg',
     'libvorbis',
+    'ogg',
     true,
     [32, 64, 96, 128, 160, 192, 224, 256, 320],
     160,
+    supportsVbr: true,
+    supportsArtwork: false,
+  ),
+  aiff(
+    'AIFF (PCM)',
+    'aiff',
+    'pcm_s16be',
+    'aiff',
+    false,
+    [1411],
+    1411,
+    supportsVbr: false,
+    supportsArtwork: false,
   );
 
   final String label;
   final String extension;
   final String ffmpegCodec;
+  final String ffmpegMuxer;
   final bool isLossy;
   final List<int> supportedBitrates; // in kbps
   final int defaultBitrate;
+  final bool supportsVbr;
+  final bool supportsArtwork;
 
   const AudioFormat(
     this.label,
     this.extension,
     this.ffmpegCodec,
+    this.ffmpegMuxer,
     this.isLossy,
     this.supportedBitrates,
-    this.defaultBitrate,
-  );
+    this.defaultBitrate, {
+    required this.supportsVbr,
+    required this.supportsArtwork,
+  });
+
+  bool get isLossless => !isLossy;
 
   static AudioFormat fromExtension(String ext) {
-    final clean = ext.toLowerCase().replaceAll('.', '');
-    if (clean == 'm4a' || clean == 'aac') return AudioFormat.aac;
+    final clean = ext.toLowerCase().replaceAll('.', '').trim();
+    if (clean == 'm4a' || clean == 'mp4') return AudioFormat.m4a;
+    if (clean == 'aac') return AudioFormat.aac;
     if (clean == 'wav') return AudioFormat.wav;
     if (clean == 'flac') return AudioFormat.flac;
     if (clean == 'opus') return AudioFormat.opus;
-    if (clean == 'ogg') return AudioFormat.ogg;
+    if (clean == 'ogg' || clean == 'oga') return AudioFormat.ogg;
+    if (clean == 'aiff' || clean == 'aif') return AudioFormat.aiff;
     return AudioFormat.mp3;
   }
 }
@@ -81,12 +131,12 @@ enum ConversionMode {
     'Extracts audio directly without re-encoding when source codec matches. Instantaneous, zero quality loss, lowest battery usage.',
   ),
   reEncode(
-    'Re-encode & Compress',
-    'Custom bitrate, sample rate, channels, volume boost, normalization, and filters.',
+    'Re-encode & Process',
+    'Custom bitrate, sample rate, channels, EQ, volume boost, normalization, and filters.',
   ),
   lossless(
     'Lossless Audio',
-    'Preserves maximum audio fidelity using FLAC or PCM WAV containers.',
+    'Preserves maximum audio fidelity using FLAC, WAV, or AIFF containers.',
   );
 
   final String title;
@@ -100,7 +150,7 @@ enum ConversionPreset {
     'Fastest Compatibility',
     'Direct stream-copy without transcoding when codecs match; instant and 0% quality loss',
     ConversionMode.fastestCompatible,
-    AudioFormat.aac,
+    AudioFormat.m4a,
     0,
     0,
     ChannelMode.keepOriginal,
@@ -153,9 +203,9 @@ enum ConversionPreset {
   music(
     'music',
     'Music',
-    'Optimized high-fidelity music (AAC, 256 kbps, 48 kHz stereo)',
+    'Optimized high-fidelity music (M4A AAC, 256 kbps, 48 kHz stereo)',
     ConversionMode.reEncode,
-    AudioFormat.aac,
+    AudioFormat.m4a,
     256,
     48000,
     ChannelMode.stereo,
@@ -217,12 +267,10 @@ enum ConversionPreset {
     this.normalizeLoudness,
   );
 
-  // Backward compatibility getters
   static ConversionPreset get highFidelityAac => music;
   static ConversionPreset get universalPodcast => balanced;
   static ConversionPreset get losslessWav => losslessMaster;
 
-  /// Safe, tolerant resolver from any ID, string, name, or legacy integer
   static ConversionPreset fromValue(dynamic val) {
     if (val == null) return ConversionPreset.bestQuality;
     if (val is ConversionPreset) return val;
@@ -244,7 +292,6 @@ enum ConversionPreset {
       }
     }
 
-    // Heuristic fallbacks for legacy or display names
     if (lower.contains('fastest')) return ConversionPreset.fastestCompatible;
     if (lower.contains('balanced')) return ConversionPreset.balanced;
     if (lower.contains('best')) return ConversionPreset.bestQuality;
@@ -274,8 +321,6 @@ enum ChannelMode {
   final int? channelCount;
   const ChannelMode(this.label, this.channelCount);
 
-  /// Returns true if this channel mode can be safely encoded by the given format.
-  /// For instance, MP3 (libmp3lame) only supports mono (1) and stereo (2).
   bool isSupportedByFormat(AudioFormat format) {
     if (this == ChannelMode.keepOriginal) return true;
     if (format == AudioFormat.mp3) {

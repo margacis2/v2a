@@ -35,7 +35,7 @@ class _VideoPreviewScreenState extends State<VideoPreviewScreen> {
   void initState() {
     super.initState();
     _selectedAudioTrackIndex = widget.mediaFile.audioTracks.isNotEmpty
-        ? widget.mediaFile.audioTracks.first.index
+        ? widget.mediaFile.audioTracks.first.audioStreamIndex
         : 0;
     _initPlayer();
   }
@@ -52,10 +52,18 @@ class _VideoPreviewScreenState extends State<VideoPreviewScreen> {
       }
 
       _controller = VideoPlayerController.file(file);
-      await _controller!.initialize();
+      await _controller!.initialize().timeout(const Duration(seconds: 5));
 
       _controller!.addListener(() {
         if (!mounted) return;
+        if (_controller!.value.hasError) {
+          setState(() {
+            _hasError = true;
+            _errorMessage =
+                _controller!.value.errorDescription ?? 'Video decoder fallback active';
+          });
+          return;
+        }
         final isPlayingNow = _controller!.value.isPlaying;
         if (isPlayingNow != _isPlaying) {
           setState(() {
@@ -435,11 +443,11 @@ class _VideoPreviewScreenState extends State<VideoPreviewScreen> {
                     else
                       Column(
                         children: widget.mediaFile.audioTracks.map((track) {
-                          final isSelected = _selectedAudioTrackIndex == track.index;
+                          final isSelected = _selectedAudioTrackIndex == track.audioStreamIndex;
                           return InkWell(
                             onTap: () {
                               setState(() {
-                                _selectedAudioTrackIndex = track.index;
+                                _selectedAudioTrackIndex = track.audioStreamIndex;
                               });
                             },
                             borderRadius: BorderRadius.circular(10),
@@ -546,6 +554,28 @@ class _VideoPreviewScreenState extends State<VideoPreviewScreen> {
 
   Widget _buildVideoPlayerSurface() {
     if (_hasError) {
+      final thumbPath = widget.mediaFile.thumbnailPath;
+      if (thumbPath != null && File(thumbPath).existsSync()) {
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Image.file(File(thumbPath), fit: BoxFit.contain),
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: Container(
+                width: double.infinity,
+                color: Colors.black54,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Text(
+                  'Live video playback fallback active ($_errorMessage) — audio conversion ready.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white, fontSize: 11),
+                ),
+              ),
+            ),
+          ],
+        );
+      }
       return Padding(
         padding: const EdgeInsets.all(24.0),
         child: Column(

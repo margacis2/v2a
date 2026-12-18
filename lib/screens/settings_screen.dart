@@ -1,15 +1,17 @@
 import 'dart:io';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
+import '../models/app_info.dart';
 import '../models/conversion_config.dart';
 import '../providers/app_state_provider.dart';
 import '../services/feedback_service.dart';
+import '../services/job_queue_service.dart';
+import '../services/media_metadata_service.dart';
 import '../services/output_manager.dart';
 import '../services/storage_service.dart';
-import '../utils/app_transitions.dart';
+import '../services/waveform_service.dart';
+import '../widgets/github_update_card.dart';
 import 'onboarding_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -20,545 +22,281 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  String _currentOutputDir = '';
   DeviceStorageInfo? _deviceStorage;
-  FolderStorageInfo? _v2aFolderStorage;
-  bool _isLoadingStorage = true;
-  String? _storageError;
+  FolderStorageInfo? _folderStorage;
+  String _outputDirPath = '';
+  bool _isCleaningCache = false;
 
   @override
   void initState() {
     super.initState();
-    _loadStorageStats();
+    _loadStorageInfo();
   }
 
-  Future<void> _loadStorageStats() async {
-    setState(() {
-      _isLoadingStorage = true;
-      _storageError = null;
-    });
-
-    try {
-      final dir = await OutputManager().getActiveOutputDirectory();
-      _currentOutputDir = dir.path;
-
-      final deviceStats = await StorageService().getDeviceStorageInfo(customPath: _currentOutputDir);
-      final folderStats = await StorageService().getFolderStorageInfo(_currentOutputDir);
-
-      if (mounted) {
-        setState(() {
-          _deviceStorage = deviceStats;
-          _v2aFolderStorage = folderStats;
-          _isLoadingStorage = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _storageError = 'Unable to query storage statistics: $e';
-          _isLoadingStorage = false;
-        });
-      }
-    }
-  }
-
-  Future<void> _changeFolder() async {
-    try {
-      final selectedPath = await FilePicker.getDirectoryPath(
-        dialogTitle: 'Select V2A Audio Output Directory',
-      );
-
-      if (selectedPath != null && selectedPath.isNotEmpty) {
-        final success = await OutputManager().setCustomOutputDirectory(selectedPath);
-        if (success) {
-          await _loadStorageStats();
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Save location updated to: $selectedPath')),
-            );
-          }
-        } else {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Selected folder is not writable. Please choose another location.')),
-            );
-          }
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not select folder: $e')),
-        );
-      }
-    }
-  }
-
-  Future<void> _resetToDefaultFolder() async {
-    await OutputManager().resetToDefaultOutputDirectory();
-    await _loadStorageStats();
+  Future<void> _loadStorageInfo() async {
+    final dir = await OutputManager().getActiveOutputDirectory();
+    final deviceInfo = await StorageService().getDeviceStorageInfo(customPath: dir.path);
+    final folderInfo = await StorageService().getFolderStorageInfo(dir.path);
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Reset to standard public V2A folder.')),
-      );
+      setState(() {
+        _deviceStorage = deviceInfo;
+        _folderStorage = folderInfo;
+        _outputDirPath = dir.path;
+      });
     }
   }
 
-  Future<void> _openOutputFolder() async {
-    if (_currentOutputDir.isNotEmpty) {
-      final dir = Directory(_currentOutputDir);
-      if (!await dir.exists()) {
-        await dir.create(recursive: true);
-      }
-      await OpenFilex.open(_currentOutputDir);
-    }
-  }
-
-  Future<void> _cleanupStorage(BuildContext context) async {
-    final deletedTemps = await OutputManager().cleanupAbandonedTempFiles(_currentOutputDir);
+  Future<void> _clearCaches() async {
+    setState(() => _isCleaningCache = true);
+    var cleanedCount = 0;
 
     try {
-      final cacheDir = await getTemporaryDirectory();
-      if (await cacheDir.exists()) {
-        final list = cacheDir.listSync(recursive: true);
-        for (final item in list) {
-          if (item is File && item.path.contains('v2a_thumbnails')) {
-            try {
-              await item.delete();
-            } catch (_) {}
+      await WaveformService().clearCache();
+      await OutputManager().cleanupAbandonedTempFiles(_outputDirPath);
+      final tempDir = await getTemporaryDirectory();
+      if (await tempDir.exists()) {
+        await for (final entity in tempDir.list()) {
+          final name = entity.path.toLowerCase();
+          if (name.contains('v2a_thumb') || name.contains('.tmp')) {
+            await entity.delete(recursive: true);
+            cleanedCount++;
           }
         }
       }
     } catch (_) {}
 
-    if (context.mounted) {
+    if (mounted) {
+      setState(() => _isCleaningCache = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Cleaned cache and removed $deletedTemps abandoned temporary file(s).')),
+        SnackBar(content: Text('Cleared waveform & temporary caches ($cleanedCount temp items).')),
       );
+      _loadStorageInfo();
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final appState = Provider.of<AppStateProvider>(context);
-    final stats = appState.performanceStats;
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Settings & Diagnostics'),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        children: [
-          // Priority 1: Real-time Device & Output Storage Overview
-          _buildSectionHeader('Device Storage & Capacity', theme),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(Icons.storage_rounded, color: theme.colorScheme.primary, size: 20),
-                          const SizedBox(width: 8),
-                          const Text(
-                            'Internal Storage Statistics',
-                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                          ),
-                        ],
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.refresh_rounded, size: 18),
-                        tooltip: 'Refresh Storage',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: _isLoadingStorage ? null : _loadStorageStats,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  if (_isLoadingStorage) ...[
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 16),
-                      child: Center(
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
-                            SizedBox(width: 10),
-                            Text('Querying storage capacity...', style: TextStyle(fontSize: 12, color: Colors.grey)),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ] else if (_storageError != null) ...[
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.red.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(_storageError!, style: const TextStyle(fontSize: 12, color: Colors.red)),
-                    ),
-                  ] else if (_deviceStorage != null) ...[
-                    // Progress Bar
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          '${_deviceStorage!.usedFormatted} used of ${_deviceStorage!.totalFormatted}',
-                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                        ),
-                        Text(
-                          '${_deviceStorage!.usedPercentage.toStringAsFixed(1)}%',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: _deviceStorage!.usedPercentage > 85 ? Colors.red : theme.colorScheme.primary,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(6),
-                      child: LinearProgressIndicator(
-                        value: (_deviceStorage!.usedPercentage / 100.0).clamp(0.0, 1.0),
-                        minHeight: 8,
-                        backgroundColor: isDark ? Colors.grey[800] : Colors.grey[300],
-                        valueColor: AlwaysStoppedAnimation<Color>(
-                          _deviceStorage!.usedPercentage > 85
-                              ? Colors.red
-                              : (_deviceStorage!.usedPercentage > 70 ? Colors.orange : theme.colorScheme.primary),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _diagRow('Total Capacity', _deviceStorage!.totalFormatted),
-                    const Divider(height: 10),
-                    _diagRow('Used Space', _deviceStorage!.usedFormatted),
-                    const Divider(height: 10),
-                    _diagRow('Available Space', _deviceStorage!.availableFormatted),
-                    const Divider(height: 10),
-                    _diagRow(
-                      'V2A Audio Files Usage',
-                      _v2aFolderStorage != null
-                          ? '${_v2aFolderStorage!.sizeFormatted} (${_v2aFolderStorage!.fileCount} files)'
-                          : 'Calculating...',
-                    ),
-                  ],
-                ],
-              ),
-            ),
+  Future<void> _showDiagnosticsDialog() async {
+    final info = await MediaMetadataService().probeCapabilities();
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('FFmpeg & Device Diagnostics'),
+        content: SingleChildScrollView(
+          child: Text(
+            info.entries.map((e) => '${e.key}: ${e.value}').join('\n'),
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
           ),
-          const SizedBox(height: 16),
-
-          // Priority 6: Default Save Location Management
-          _buildSectionHeader('Storage & Save Location', theme),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(Icons.folder_special_rounded, color: theme.colorScheme.primary, size: 20),
-                      const SizedBox(width: 8),
-                      const Text(
-                        'Default Save Location',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: isDark ? const Color(0xFF252B36) : const Color(0xFFF1F5F9),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: theme.dividerColor.withValues(alpha: 0.5)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Current Output Folder:',
-                          style: TextStyle(fontSize: 11, color: Colors.grey, fontWeight: FontWeight.w600),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          _currentOutputDir.isNotEmpty ? _currentOutputDir : 'Resolving V2A directory...',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                            color: theme.colorScheme.primary,
-                          ),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        ),
-                        icon: const Icon(Icons.drive_folder_upload_rounded, size: 16),
-                        label: const Text('Change Folder', style: TextStyle(fontSize: 12)),
-                        onPressed: _changeFolder,
-                      ),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        ),
-                        icon: const Icon(Icons.restore_rounded, size: 16),
-                        label: const Text('Reset to Default', style: TextStyle(fontSize: 12)),
-                        onPressed: _resetToDefaultFolder,
-                      ),
-                      TextButton.icon(
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        ),
-                        icon: const Icon(Icons.folder_open_rounded, size: 16),
-                        label: const Text('Open Folder', style: TextStyle(fontSize: 12)),
-                        onPressed: _openOutputFolder,
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // Priority 5: Effects & Haptics Section
-          _buildSectionHeader('Effects & Haptics', theme),
-          Card(
-            child: Consumer<FeedbackService>(
-              builder: (context, feedback, child) {
-                return Column(
-                  children: [
-                    SwitchListTile(
-                      secondary: Icon(Icons.auto_awesome_rounded, color: theme.colorScheme.primary),
-                      title: const Text('Visual Effects', style: TextStyle(fontSize: 14)),
-                      subtitle: const Text('Floating banners and completion feedback', style: TextStyle(fontSize: 12)),
-                      value: feedback.visualEffectsEnabled,
-                      onChanged: (val) => feedback.setVisualEffectsEnabled(val),
-                    ),
-                    const Divider(height: 1),
-                    SwitchListTile(
-                      secondary: Icon(Icons.vibration_rounded, color: theme.colorScheme.primary),
-                      title: const Text('Vibration / Haptics', style: TextStyle(fontSize: 14)),
-                      subtitle: const Text('Tactile response on conversion finish and deletion', style: TextStyle(fontSize: 12)),
-                      value: feedback.hapticsEnabled,
-                      onChanged: (val) => feedback.setHapticsEnabled(val),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // Appearance Section
-          _buildSectionHeader('Appearance & Theme', theme),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Theme Mode', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    width: double.infinity,
-                    child: SegmentedButton<ThemeMode>(
-                      segments: const [
-                        ButtonSegment(value: ThemeMode.system, label: Text('System', style: TextStyle(fontSize: 12)), icon: Icon(Icons.brightness_auto, size: 16)),
-                        ButtonSegment(value: ThemeMode.light, label: Text('Light', style: TextStyle(fontSize: 12)), icon: Icon(Icons.light_mode, size: 16)),
-                        ButtonSegment(value: ThemeMode.dark, label: Text('Dark', style: TextStyle(fontSize: 12)), icon: Icon(Icons.dark_mode, size: 16)),
-                      ],
-                      selected: {appState.themeMode},
-                      onSelectionChanged: (set) {
-                        if (set.isNotEmpty) appState.setThemeMode(set.first);
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // Defaults Section
-          _buildSectionHeader('Conversion Defaults', theme),
-          Card(
-            child: Column(
-              children: [
-                ListTile(
-                  title: const Text('Default Audio Format', style: TextStyle(fontSize: 14)),
-                  subtitle: Text(appState.defaultFormat.label, style: const TextStyle(fontSize: 12)),
-                  trailing: DropdownButton<AudioFormat>(
-                    value: appState.defaultFormat,
-                    underline: const SizedBox(),
-                    items: AudioFormat.values.map((f) {
-                      return DropdownMenuItem(value: f, child: Text(f.extension.toUpperCase(), style: const TextStyle(fontSize: 13)));
-                    }).toList(),
-                    onChanged: (f) {
-                      if (f != null) appState.setDefaultFormat(f);
-                    },
-                  ),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  title: const Text('Default Bitrate', style: TextStyle(fontSize: 14)),
-                  subtitle: Text('${appState.defaultBitrate} kbps', style: const TextStyle(fontSize: 12)),
-                  trailing: Builder(
-                    builder: (context) {
-                      final bitrates = [64, 96, 128, 160, 192, 256, 320];
-                      if (!bitrates.contains(appState.defaultBitrate)) {
-                        bitrates.add(appState.defaultBitrate);
-                        bitrates.sort();
-                      }
-                      return DropdownButton<int>(
-                        value: appState.defaultBitrate,
-                        underline: const SizedBox(),
-                        items: bitrates.map((b) {
-                          return DropdownMenuItem(value: b, child: Text('$b kbps', style: const TextStyle(fontSize: 13)));
-                        }).toList(),
-                        onChanged: (b) {
-                          if (b != null) appState.setDefaultBitrate(b);
-                        },
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // Hardware & RAM Diagnostics (Priority 1: Overflow Proof)
-          _buildSectionHeader('Hardware & Memory Diagnostics', theme),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: Column(
-                children: [
-                  _diagRow('App Process RAM', stats.appRamFormatted),
-                  const Divider(height: 12),
-                  _diagRow('Total Physical RAM', '${stats.totalPhysicalRamMb.toStringAsFixed(0)} MB'),
-                  const Divider(height: 12),
-                  _diagRow('Available Free RAM', '${stats.availablePhysicalRamMb.toStringAsFixed(0)} MB'),
-                  const Divider(height: 12),
-                  _diagRow('System RAM Load', '${stats.systemRamUsagePercent.toStringAsFixed(1)}%'),
-                  const Divider(height: 12),
-                  _diagRow('Thermal State', stats.thermalStatus),
-                  const Divider(height: 12),
-                  _diagRow('Operating System', '${Platform.operatingSystem} ${Platform.operatingSystemVersion}'),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // Storage & Cache Maintenance
-          _buildSectionHeader('Storage Maintenance', theme),
-          Card(
-            child: Column(
-              children: [
-                ListTile(
-                  leading: const Icon(Icons.cleaning_services_rounded, color: Colors.orange),
-                  title: const Text('Clean Cache & Temp Files', style: TextStyle(fontSize: 14)),
-                  subtitle: const Text('Deletes cached thumbnails and abandoned partial files', style: TextStyle(fontSize: 12)),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => _cleanupStorage(context),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.help_outline_rounded, color: Colors.blue),
-                  title: const Text('Replay First-Launch Tutorial', style: TextStyle(fontSize: 14)),
-                  subtitle: const Text('View the 5-step interactive walkthrough', style: TextStyle(fontSize: 12)),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () {
-                    Navigator.of(context).push(
-                      AppTransitions.slideFadeRoute(const OnboardingScreen(isReplay: true)),
-                    );
-                  },
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // About & Legal
-          _buildSectionHeader('About V2A', theme),
-          Card(
-            child: Column(
-              children: [
-                const ListTile(
-                  leading: Icon(Icons.verified_rounded, color: Colors.green),
-                  title: Text('V2A Audio Converter', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-                  subtitle: Text('Version 1.2.0 • Professional Edition', style: TextStyle(fontSize: 12)),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.article_outlined),
-                  title: const Text('Open Source Licenses', style: TextStyle(fontSize: 14)),
-                  subtitle: const Text('FFmpeg, ExoPlayer, Flutter, SQLite', style: TextStyle(fontSize: 12)),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => showLicensePage(context: context, applicationName: 'V2A Audio Converter'),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 24),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
         ],
       ),
     );
   }
 
-  Widget _buildSectionHeader(String title, ThemeData theme) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 4, bottom: 8),
-      child: Text(
-        title,
-        style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold, color: theme.colorScheme.primary),
-      ),
-    );
-  }
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final appState = Provider.of<AppStateProvider>(context);
+    final queue = Provider.of<JobQueueService>(context);
+    final feedback = Provider.of<FeedbackService>(context);
 
-  Widget _diagRow(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        crossAxisAlignment: CrossAxisAlignment.start,
+    return Scaffold(
+      appBar: AppBar(title: const Text('Settings & About V2A')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
         children: [
-          Text(label, style: const TextStyle(fontSize: 12, color: Colors.grey)),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              value,
-              textAlign: TextAlign.end,
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
+          // 1. Theme Appearance (Light, Dark, AMOLED Black, System)
+          Text('Appearance', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 8),
+          SegmentedButton<AppThemePreference>(
+            showSelectedIcon: false,
+            segments: AppThemePreference.values
+                .map(
+                  (pref) => ButtonSegment<AppThemePreference>(
+                    value: pref,
+                    label: Text(
+                      pref == AppThemePreference.amoled ? 'AMOLED' : pref.label.split(' ').first,
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                  ),
+                )
+                .toList(),
+            selected: {appState.themePreference},
+            onSelectionChanged: (sel) {
+              if (sel.isNotEmpty) appState.setThemePreference(sel.first);
+            },
+          ),
+          const SizedBox(height: 18),
+
+          // 2. Conversion Defaults & Concurrency
+          Text('Conversion Studio Defaults', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 8),
+          Card(
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: theme.colorScheme.outlineVariant.withValues(alpha: 0.6)),
+            ),
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Default Output Format',
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      DropdownButton<AudioFormat>(
+                        value: appState.defaultFormat,
+                        underline: const SizedBox.shrink(),
+                        items: AudioFormat.values
+                            .map((f) => DropdownMenuItem(value: f, child: Text(f.extension.toUpperCase())))
+                            .toList(),
+                        onChanged: (fmt) {
+                          if (fmt != null) {
+                            appState.setDefaultFormat(fmt);
+                            appState.setDefaultBitrate(fmt.defaultBitrate);
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Parallel Conversion Workers', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
+                            Text('${queue.maxConcurrency} concurrent FFmpeg job(s)', style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurfaceVariant)),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      DropdownButton<int>(
+                        value: queue.maxConcurrency.clamp(1, 4),
+                        underline: const SizedBox.shrink(),
+                        items: const [1, 2, 3, 4]
+                            .map((n) => DropdownMenuItem(value: n, child: Text('$n')))
+                            .toList(),
+                        onChanged: (n) {
+                          if (n != null) queue.setMaxConcurrency(n);
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                SwitchListTile(
+                  title: const Text('Haptic Feedback'),
+                  value: feedback.hapticsEnabled,
+                  onChanged: feedback.setHapticsEnabled,
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 18),
+          // 3. Storage & Engine Maintenance
+          Text('Storage & Diagnostics', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 8),
+          Card(
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: theme.colorScheme.outlineVariant.withValues(alpha: 0.6)),
+            ),
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.folder_outlined),
+                  title: const Text('Output Folder'),
+                  subtitle: Text(_outputDirPath.isEmpty ? 'Resolving...' : _outputDirPath, style: const TextStyle(fontSize: 11)),
+                ),
+                if (_deviceStorage != null && _folderStorage != null)
+                  ListTile(
+                    leading: const Icon(Icons.sd_storage_outlined),
+                    title: const Text('Free Space & Library Size'),
+                    subtitle: Text(
+                      '${_deviceStorage!.availableFormatted} free • '
+                      '${_folderStorage!.sizeFormatted} (${_folderStorage!.fileCount} files)',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ListTile(
+                  leading: const Icon(Icons.cleaning_services_outlined),
+                  title: const Text('Clear Waveform & Temp Caches'),
+                  trailing: _isCleaningCache
+                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.chevron_right_rounded),
+                  onTap: _isCleaningCache ? null : _clearCaches,
+                ),
+                ListTile(
+                  leading: const Icon(Icons.developer_board_rounded),
+                  title: const Text('FFmpeg & Codec Capabilities'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _showDiagnosticsDialog,
+                ),
+                if (Platform.isAndroid || Platform.isIOS)
+                  ListTile(
+                    leading: const Icon(Icons.slideshow_rounded),
+                    title: const Text('Replay Welcome Walkthrough'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const OnboardingScreen(isReplay: true)),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 18),
+          // 4. Privacy & Offline Guarantee
+          Card(
+            elevation: 0,
+            color: theme.colorScheme.secondaryContainer.withValues(alpha: 0.3),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            child: const Padding(
+              padding: EdgeInsets.all(14),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.shield_outlined, size: 22),
+                  SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Offline-First & Private: All conversions, waveform analysis, and tag editing happen locally on your device. No analytics, ads, telemetry, or media uploads. Network is only used for official GitHub release checks.',
+                      style: TextStyle(fontSize: 12, height: 1.4),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 18),
+          // 5. About V2A & GitHub Updater (Mandatory Phase 11)
+          const GitHubUpdateCard(),
+
+          const SizedBox(height: 12),
+          Center(
+            child: TextButton(
+              onPressed: () {
+                showLicensePage(
+                  context: context,
+                  applicationName: AppInfo.appTitle,
+                  applicationVersion: AppInfo.fullVersion,
+                  applicationLegalese: 'Maintained by ${AppInfo.developerName} • GNU GPLv3 / LGPL Components',
+                );
+              },
+              child: const Text('View Open-Source Licenses'),
             ),
           ),
         ],

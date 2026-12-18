@@ -3,7 +3,7 @@
 set -euo pipefail
 
 APP_NAME="V2A"
-VERSION="1.2.3"
+VERSION="2.0.0"
 IDENTIFIER="com.v2a.converter.desktop"
 BUILD_DIR="build/macos/Build/Products/Release"
 APP_BUNDLE="${BUILD_DIR}/${APP_NAME}.app"

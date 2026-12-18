@@ -5,7 +5,7 @@ param (
 
 $ErrorActionPreference = "Stop"
 
-$version = "1.2.1"
+$version = "2.0.0"
 $sourceDir = "build\windows\x64\runner\Release"
 $distDir = "dist"
 

@@ -83,6 +83,17 @@ class _ConversionSettingsScreenState extends State<ConversionSettingsScreen> {
     _initOutputFolder();
   }
 
+  @override
+  void dispose() {
+    _fileNameController.dispose();
+    _metaTitleController.dispose();
+    _metaArtistController.dispose();
+    _metaAlbumController.dispose();
+    _metaYearController.dispose();
+    _metaGenreController.dispose();
+    super.dispose();
+  }
+
   Future<void> _initOutputFolder() async {
     final dir = await OutputManager().getActiveOutputDirectory();
     if (mounted) {
@@ -235,6 +246,7 @@ class _ConversionSettingsScreenState extends State<ConversionSettingsScreen> {
           sourceSizeBytes: file.sizeBytes,
           sourceDurationMs: file.duration.inMilliseconds,
           selectedAudioTrackIndex: file.audioTracks.isNotEmpty ? file.audioTracks.first.index : 0,
+          audioStreamIndex: file.audioTracks.isNotEmpty ? file.audioTracks.first.audioStreamIndex : 0,
           selectedAudioCodec: codec,
           format: _selectedFormat,
           mode: _selectedMode,
@@ -268,7 +280,10 @@ class _ConversionSettingsScreenState extends State<ConversionSettingsScreen> {
       await queueService.enqueueBatch(batchJobs);
     } else {
       // Single conversion job
-      final track = primaryFile.primaryAudioTrack;
+      final track = primaryFile.trackBySelection(
+        audioStreamIndex: _selectedTrackIndex,
+        containerIndex: _selectedTrackIndex,
+      );
       final codec = track?.codec ?? '';
 
       final job = ConversionJob(
@@ -277,7 +292,8 @@ class _ConversionSettingsScreenState extends State<ConversionSettingsScreen> {
         sourceFileName: primaryFile.fileName,
         sourceSizeBytes: primaryFile.sizeBytes,
         sourceDurationMs: primaryFile.duration.inMilliseconds,
-        selectedAudioTrackIndex: _selectedTrackIndex,
+        selectedAudioTrackIndex: track?.index ?? _selectedTrackIndex,
+        audioStreamIndex: track?.audioStreamIndex ?? 0,
         selectedAudioCodec: codec,
         format: _selectedFormat,
         mode: _selectedMode,
@@ -970,7 +986,8 @@ class _ConversionSettingsScreenState extends State<ConversionSettingsScreen> {
     };
 
     if (!sampleRateMap.containsKey(_selectedSampleRate)) {
-      sampleRateMap[_selectedSampleRate] = ' kHz';
+      sampleRateMap[_selectedSampleRate] =
+          '${(_selectedSampleRate / 1000).toStringAsFixed(1)} kHz';
     }
 
     return DropdownButton<int>(

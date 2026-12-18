@@ -2,7 +2,7 @@
 # Script to build portable tar.gz for Linux
 set -euo pipefail
 
-VERSION="1.2.3"
+VERSION="2.0.0"
 DIST_DIR="dist"
 BUNDLE_DIR="build/linux/x64/release/bundle"
 

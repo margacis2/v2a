@@ -1,3 +1,5 @@
+import 'conversion_job.dart';
+
 class AudioTrackInfo {
   final int index; // Container stream index
   final int audioStreamIndex; // Relative 0-based audio stream index (0:a:N)
@@ -51,7 +53,11 @@ class AudioTrackInfo {
 
   bool get isLossless {
     final c = codec.toLowerCase();
-    return c.contains('flac') || c.contains('pcm') || c.contains('wav') || c.contains('alac');
+    return c.contains('flac') ||
+        c.contains('pcm') ||
+        c.contains('wav') ||
+        c.contains('alac') ||
+        c.contains('aiff');
   }
 
   Map<String, dynamic> toMap() {
@@ -72,7 +78,8 @@ class AudioTrackInfo {
   factory AudioTrackInfo.fromMap(Map<String, dynamic> map) {
     return AudioTrackInfo(
       index: map['index'] as int? ?? 0,
-      audioStreamIndex: map['audioStreamIndex'] as int? ?? (map['index'] as int? ?? 0),
+      audioStreamIndex:
+          map['audioStreamIndex'] as int? ?? (map['index'] as int? ?? 0),
       codec: map['codec'] as String? ?? 'unknown',
       language: map['language'] as String?,
       title: map['title'] as String?,
@@ -95,6 +102,7 @@ class MediaFile {
   final int? videoHeight;
   final String? videoCodec;
   final List<AudioTrackInfo> audioTracks;
+  final AudioMetadataTags? embeddedTags;
   final String? thumbnailPath;
   final bool isCorrupted;
   final String? validationError;
@@ -109,16 +117,36 @@ class MediaFile {
     this.videoHeight,
     this.videoCodec,
     this.audioTracks = const [],
+    this.embeddedTags,
     this.thumbnailPath,
     this.isCorrupted = false,
     this.validationError,
   });
 
   bool get hasAudio => audioTracks.isNotEmpty;
+  bool get hasVideo => videoCodec != null && videoCodec!.isNotEmpty;
   bool get hasMultipleAudioTracks => audioTracks.length > 1;
 
   AudioTrackInfo? get primaryAudioTrack =>
       audioTracks.isNotEmpty ? audioTracks.first : null;
+
+  AudioTrackInfo? trackBySelection({
+    int? audioStreamIndex,
+    int? containerIndex,
+  }) {
+    if (audioTracks.isEmpty) return null;
+    if (audioStreamIndex != null) {
+      for (final t in audioTracks) {
+        if (t.audioStreamIndex == audioStreamIndex) return t;
+      }
+    }
+    if (containerIndex != null) {
+      for (final t in audioTracks) {
+        if (t.index == containerIndex) return t;
+      }
+    }
+    return audioTracks.first;
+  }
 
   String get formattedDuration {
     final hours = duration.inHours;
@@ -150,6 +178,7 @@ class MediaFile {
   MediaFile copyWith({
     String? thumbnailPath,
     List<AudioTrackInfo>? audioTracks,
+    AudioMetadataTags? embeddedTags,
     bool? isCorrupted,
     String? validationError,
   }) {
@@ -163,10 +192,10 @@ class MediaFile {
       videoHeight: videoHeight,
       videoCodec: videoCodec,
       audioTracks: audioTracks ?? this.audioTracks,
+      embeddedTags: embeddedTags ?? this.embeddedTags,
       thumbnailPath: thumbnailPath ?? this.thumbnailPath,
       isCorrupted: isCorrupted ?? this.isCorrupted,
       validationError: validationError ?? this.validationError,
     );
   }
 }
-

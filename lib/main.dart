@@ -4,27 +4,30 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:window_manager/window_manager.dart';
 import 'desktop/desktop_app_shell.dart';
+import 'models/app_info.dart';
 import 'providers/app_state_provider.dart';
 import 'screens/splash_screen.dart';
+import 'services/audio_player_service.dart';
 import 'services/feedback_service.dart';
+import 'services/github_update_service.dart';
 import 'services/job_queue_service.dart';
 import 'theme/app_theme.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Desktop window configuration (Windows & macOS)
+  // Desktop window configuration (Windows, macOS & Linux)
   if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
     await windowManager.ensureInitialized();
 
     const windowOptions = WindowOptions(
-      size: Size(1280, 720),
+      size: Size(1280, 760),
       minimumSize: Size(1000, 650),
       center: true,
       backgroundColor: Colors.transparent,
       skipTaskbar: false,
       titleBarStyle: TitleBarStyle.normal,
-      title: 'V2A — Video to Audio Converter',
+      title: AppInfo.appTitle,
     );
 
     windowManager.waitUntilReadyToShow(windowOptions, () async {
@@ -32,7 +35,6 @@ void main() async {
       await windowManager.focus();
     });
   } else {
-    // Android mobile status & navigation bar
     SystemChrome.setSystemUIOverlayStyle(
       const SystemUiOverlayStyle(
         statusBarColor: Colors.transparent,
@@ -43,10 +45,11 @@ void main() async {
     );
   }
 
-  // Instant lightweight provider creation without blocking first paint
   final appState = AppStateProvider();
   final queueService = JobQueueService();
   final feedbackService = FeedbackService();
+  final audioPlayerService = AudioPlayerService();
+  final githubUpdateService = GitHubUpdateService();
 
   runApp(
     MultiProvider(
@@ -54,6 +57,8 @@ void main() async {
         ChangeNotifierProvider<AppStateProvider>.value(value: appState),
         ChangeNotifierProvider<JobQueueService>.value(value: queueService),
         ChangeNotifierProvider<FeedbackService>.value(value: feedbackService),
+        ChangeNotifierProvider<AudioPlayerService>.value(value: audioPlayerService),
+        ChangeNotifierProvider<GitHubUpdateService>.value(value: githubUpdateService),
       ],
       child: const V2AApp(),
     ),
@@ -69,10 +74,12 @@ class V2AApp extends StatelessWidget {
     final isDesktop = Platform.isWindows || Platform.isMacOS || Platform.isLinux;
 
     return MaterialApp(
-      title: 'V2A — Video to Audio Converter',
+      title: AppInfo.appTitle,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
-      darkTheme: AppTheme.darkTheme,
+      darkTheme: appState.isAmoledBlack
+          ? AppTheme.amoledDarkTheme
+          : AppTheme.darkTheme,
       themeMode: appState.themeMode,
       home: isDesktop ? const DesktopAppShell() : const SplashScreen(),
     );

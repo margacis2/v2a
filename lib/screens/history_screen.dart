@@ -35,6 +35,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
     _loadHistory();
   }
 
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
   Future<void> _loadHistory() async {
     setState(() => _isLoading = true);
     final history = await _db.getHistory();
@@ -290,6 +296,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       }
                     }
 
+                    final removedCount = _allHistory.length;
                     await _db.clearCompletedHistory();
                     _exitSelectionMode();
                     await _loadHistory();
@@ -297,7 +304,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     if (mounted) {
                       FeedbackService().notifyFileDeleted(
                         context,
-                        count: _allHistory.length,
+                        count: removedCount,
                         description: deletePhysicalFiles
                             ? 'All history records and audio files were deleted'
                             : 'All history records cleared',

@@ -1,11 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:open_filex/open_filex.dart';
+import 'package:just_audio/just_audio.dart';
 import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
 import '../services/audio_player_service.dart';
-import '../services/output_manager.dart';
+import '../services/waveform_service.dart';
 import '../widgets/audio_visualizer_widget.dart';
 
 class AudioPlayerScreen extends StatefulWidget {
@@ -22,235 +22,105 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
   bool _isPlaying = false;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
-  double _volume = 1.0;
-  late String _currentPath;
+  double _speed = 1.0;
+
+  List<double> _peaks = const [];
+  bool _loadingWaveform = true;
+  String? _loadedPeakPath;
+
+  StreamSubscription<PlayerState>? _playerStateSub;
+  StreamSubscription<Duration>? _posSub;
+  StreamSubscription<Duration?>? _durSub;
 
   @override
   void initState() {
     super.initState();
-    _currentPath = widget.filePath;
-    _setupListeners();
+    _initAudio();
   }
 
-  void _setupListeners() {
-    _audioService.player.playerStateStream.listen((state) {
-      if (mounted) {
-        setState(() {
-          _isPlaying = state.playing;
-        });
+  Future<void> _initAudio() async {
+    await _audioService.init();
+
+    if (_audioService.currentFilePath != widget.filePath) {
+      await _audioService.playSingleFile(widget.filePath);
+    }
+
+    _playerStateSub = _audioService.player.playerStateStream.listen((state) {
+      if (!mounted) return;
+      final activePath = _audioService.currentFilePath;
+      if (activePath != null && activePath != _loadedPeakPath) {
+        _loadRealWaveform(activePath);
       }
+      setState(() {
+        _isPlaying = state.playing;
+      });
     });
 
-    _audioService.player.positionStream.listen((pos) {
-      if (mounted) {
-        setState(() {
-          _position = pos;
-        });
-      }
+    _posSub = _audioService.player.positionStream.listen((pos) {
+      if (mounted) setState(() => _position = pos);
     });
 
-    _audioService.player.durationStream.listen((dur) {
-      if (mounted && dur != null) {
-        setState(() {
-          _duration = dur;
-        });
-      }
+    _durSub = _audioService.player.durationStream.listen((dur) {
+      if (mounted && dur != null) setState(() => _duration = dur);
     });
+
+    if (mounted) {
+      setState(() {
+        _isPlaying = _audioService.player.playing;
+        _duration = _audioService.player.duration ?? Duration.zero;
+        _speed = _audioService.playbackSpeed;
+      });
+    }
+
+    await _loadRealWaveform(_audioService.currentFilePath ?? widget.filePath);
+  }
+
+  Future<void> _loadRealWaveform(String path) async {
+    _loadedPeakPath = path;
+    if (mounted) setState(() => _loadingWaveform = true);
+    final res = await WaveformService().extractWaveform(path, targetSampleCount: 48);
+    if (!mounted) return;
+    setState(() {
+      _peaks = res.isAuthentic ? res.peaks : const [];
+      _loadingWaveform = false;
+    });
+  }
+
+  @override
+  void dispose() {
+    _playerStateSub?.cancel();
+    _posSub?.cancel();
+    _durSub?.cancel();
+    super.dispose();
   }
 
   String _formatDuration(Duration d) {
-    final m = d.inMinutes;
+    final h = d.inHours;
+    final m = d.inMinutes.remainder(60);
     final s = d.inSeconds.remainder(60);
+    if (h > 0) {
+      return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+    }
     return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
   }
 
-  void _showSpeedDialog() {
-    showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('Playback Speed'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [0.5, 0.75, 1.0, 1.25, 1.5, 2.0].map((speed) {
-              final isCurrent = _audioService.playbackSpeed == speed;
-              return ListTile(
-                title: Text('${speed}x', style: TextStyle(fontWeight: isCurrent ? FontWeight.bold : FontWeight.normal)),
-                trailing: isCurrent ? const Icon(Icons.check, color: Colors.blue) : null,
-                onTap: () {
-                  _audioService.setSpeed(speed);
-                  Navigator.of(context).pop();
-                  setState(() {});
-                },
-              );
-            }).toList(),
-          ),
-        );
-      },
-    );
-  }
-
-  void _showFileProperties() async {
-    final file = File(_currentPath);
-    if (!await file.exists()) return;
-    final size = await file.length();
-    final ext = p.extension(_currentPath).toUpperCase().replaceAll('.', '');
-
-    if (!mounted) return;
-    showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('File Properties'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _propRow('File Name', p.basename(_currentPath)),
-              _propRow('Format', ext),
-              _propRow('Duration', _formatDuration(_duration)),
-              _propRow('File Size', '${(size / (1024 * 1024)).toStringAsFixed(2)} MB'),
-              _propRow('Path', _currentPath, isPath: true),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Clipboard.setData(ClipboardData(text: _currentPath));
-                Navigator.of(context).pop();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('File path copied to clipboard')),
-                );
-              },
-              child: const Text('Copy Path'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Close'),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _propRow(String label, String value, {bool isPath = false}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: const TextStyle(fontSize: 11, color: Colors.grey)),
-          Text(value, style: TextStyle(fontSize: 13, fontWeight: isPath ? FontWeight.normal : FontWeight.w600)),
-        ],
-      ),
-    );
-  }
-
-  void _showRenameDialog() {
-    final oldBase = p.basenameWithoutExtension(_currentPath);
-    final ext = p.extension(_currentPath);
-    final controller = TextEditingController(text: oldBase);
-
-    showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('Rename Audio File'),
-          content: TextField(
-            controller: controller,
-            decoration: InputDecoration(
-              labelText: 'New File Name',
-              suffixText: ext,
-            ),
-            autofocus: true,
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                final newBase = controller.text.trim();
-                if (newBase.isEmpty) return;
-
-                final dir = p.dirname(_currentPath);
-                final uniqueName = await OutputManager().resolveUniqueFileName(
-                  directoryPath: dir,
-                  baseName: newBase,
-                  extension: ext,
-                );
-
-                final oldFile = File(_currentPath);
-                if (await oldFile.exists()) {
-                  await _audioService.stop();
-                  final newFile = await oldFile.rename(p.join(dir, uniqueName));
-                  setState(() {
-                    _currentPath = newFile.path;
-                  });
-                  await _audioService.playSingleFile(newFile.path);
-                }
-
-                if (context.mounted) {
-                  Navigator.of(context).pop();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Renamed safely to $uniqueName')),
-                  );
-                }
-              },
-              child: const Text('Rename'),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  void _showDeleteConfirmation() {
-    showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('Delete Audio File?'),
-          content: Text(
-            'Are you sure you want to permanently delete "${p.basename(_currentPath)}"? This action cannot be undone.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
-              onPressed: () async {
-                await _audioService.stop();
-                final file = File(_currentPath);
-                if (await file.exists()) {
-                  await file.delete();
-                }
-                if (context.mounted) {
-                  Navigator.of(context).pop(); // Close dialog
-                  Navigator.of(context).pop(); // Exit player screen
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Audio file deleted.')),
-                  );
-                }
-              },
-              child: const Text('Delete Permanently'),
-            ),
-          ],
-        );
-      },
-    );
+  Future<void> _shareCurrent() async {
+    final path = _audioService.currentFilePath ?? widget.filePath;
+    if (await File(path).exists()) {
+      await SharePlus.instance.share(ShareParams(files: [XFile(path)]));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final fileName = p.basename(_currentPath);
-    final ext = p.extension(_currentPath).toUpperCase().replaceAll('.', '');
+    final activePath = _audioService.currentFilePath ?? widget.filePath;
+    final fileName = p.basenameWithoutExtension(activePath);
+    final ext = p.extension(activePath).replaceAll('.', '').toUpperCase();
+
+    final maxMs = _duration.inMilliseconds > 0 ? _duration.inMilliseconds : 1;
+    final posMs = _position.inMilliseconds.clamp(0, maxMs);
+    final progress = (posMs / maxMs).clamp(0.0, 1.0);
 
     return Scaffold(
       appBar: AppBar(
@@ -258,226 +128,141 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
         actions: [
           IconButton(
             icon: const Icon(Icons.share_rounded),
-            tooltip: 'Share',
-            onPressed: () {
-              SharePlus.instance.share(ShareParams(files: [XFile(_currentPath)], text: fileName));
-            },
-          ),
-          PopupMenuButton<String>(
-            onSelected: (val) {
-              if (val == 'open') OpenFilex.open(_currentPath);
-              if (val == 'rename') _showRenameDialog();
-              if (val == 'properties') _showFileProperties();
-              if (val == 'delete') _showDeleteConfirmation();
-            },
-            itemBuilder: (context) => const [
-              PopupMenuItem(value: 'open', child: Text('Open in external player')),
-              PopupMenuItem(value: 'rename', child: Text('Rename file')),
-              PopupMenuItem(value: 'properties', child: Text('View properties')),
-              PopupMenuDivider(),
-              PopupMenuItem(
-                value: 'delete',
-                child: Text('Delete file', style: TextStyle(color: Colors.red)),
-              ),
-            ],
+            onPressed: _shareCurrent,
           ),
         ],
       ),
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
           child: Column(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
-              // Visual Album Art / Waveform Card
+              const Spacer(),
               Container(
-                width: 220,
-                height: 220,
+                padding: const EdgeInsets.all(24),
                 decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
                   borderRadius: BorderRadius.circular(24),
-                  gradient: LinearGradient(
-                    colors: [
-                      theme.colorScheme.primary,
-                      theme.colorScheme.secondary,
-                    ],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: theme.colorScheme.primary.withValues(alpha: 0.35),
-                      blurRadius: 20,
-                      offset: const Offset(0, 10),
-                    ),
-                  ],
                 ),
-                child: Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(Icons.music_note_rounded, size: 80, color: Colors.white),
-                      const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: Colors.black26,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          ext,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 1.2,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-
-              // Title and format badge
-              Column(
-                children: [
-                  Text(
-                    fileName,
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'V2A Converted Audio • $ext',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: isDark ? Colors.grey[400] : Colors.grey[600],
-                    ),
-                  ),
-                ],
-              ),
-
-              // Animated Waveform Visualizer
-              AudioVisualizerWidget(
-                isPlaying: _isPlaying,
-                color: theme.colorScheme.primary,
-              ),
-
-              // Position Slider and Duration
-              Column(
-                children: [
-                  SliderTheme(
-                    data: SliderTheme.of(context).copyWith(
-                      trackHeight: 4,
-                      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-                      overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-                    ),
-                    child: Slider(
-                      value: _duration.inMilliseconds > 0
-                          ? _position.inMilliseconds.clamp(0, _duration.inMilliseconds).toDouble()
-                          : 0.0,
-                      min: 0.0,
-                      max: _duration.inMilliseconds > 0 ? _duration.inMilliseconds.toDouble() : 1.0,
-                      onChanged: (val) {
-                        _audioService.seek(Duration(milliseconds: val.round()));
-                      },
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(_formatDuration(_position), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                        Text(_formatDuration(_duration), style: TextStyle(fontSize: 12, color: isDark ? Colors.grey[400] : Colors.grey[600])),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-
-              // Player Controls (Previous, Seek -10, Play/Pause, Seek +10, Next)
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                child: Column(
                   children: [
-                    IconButton(
-                      icon: Icon(
-                        _audioService.repeatMode == AudioRepeatMode.one
-                            ? Icons.repeat_one_rounded
-                            : _audioService.repeatMode == AudioRepeatMode.all
-                                ? Icons.repeat_on_rounded
-                                : Icons.repeat_rounded,
-                        color: _audioService.repeatMode != AudioRepeatMode.off ? theme.colorScheme.primary : Colors.grey,
-                      ),
-                      tooltip: 'Repeat mode',
-                      onPressed: () {
-                        _audioService.toggleRepeatMode();
-                        setState(() {});
-                      },
+                    CircleAvatar(
+                      radius: 36,
+                      backgroundColor: theme.colorScheme.primaryContainer,
+                      child: Icon(Icons.music_note_rounded, size: 36, color: theme.colorScheme.onPrimaryContainer),
                     ),
-                    const SizedBox(width: 8),
-                    IconButton(
-                      icon: const Icon(Icons.replay_10_rounded, size: 30),
-                      tooltip: 'Seek -10s',
-                      onPressed: () => _audioService.seekRelative(-10),
-                    ),
-                    const SizedBox(width: 8),
-                    FloatingActionButton.large(
-                      heroTag: 'player_main_fab',
-                      elevation: 3,
-                      onPressed: () {
-                        if (_isPlaying) {
-                          _audioService.pause();
-                        } else {
-                          _audioService.play();
-                        }
-                      },
-                      child: Icon(_isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 48),
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton(
-                      icon: const Icon(Icons.forward_10_rounded, size: 30),
-                      tooltip: 'Seek +10s',
-                      onPressed: () => _audioService.seekRelative(10),
-                    ),
-                    const SizedBox(width: 8),
-                    TextButton(
-                      onPressed: _showSpeedDialog,
-                      child: Text(
-                        '${_audioService.playbackSpeed}x',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: theme.colorScheme.primary,
-                          fontSize: 14,
-                        ),
-                      ),
+                    const SizedBox(height: 18),
+                    AudioVisualizerWidget(
+                      isPlaying: _isPlaying,
+                      peaks: _peaks,
+                      progress: progress,
+                      isLoading: _loadingWaveform,
+                      barCount: 44,
                     ),
                   ],
                 ),
               ),
+              const SizedBox(height: 24),
+              Text(
+                fileName,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '$ext • ${_audioService.playlist.length} track(s) in queue',
+                style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 20),
 
-              // Bottom secondary volume slider
+              Slider(
+                value: posMs.toDouble(),
+                min: 0,
+                max: maxMs.toDouble(),
+                onChanged: (v) => _audioService.seek(Duration(milliseconds: v.round())),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(_formatDuration(_position), style: const TextStyle(fontSize: 12, fontFamily: 'monospace')),
+                    Text(_formatDuration(_duration), style: const TextStyle(fontSize: 12, fontFamily: 'monospace')),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 20),
+
               Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
-                  const Icon(Icons.volume_down_rounded, size: 20, color: Colors.grey),
-                  Expanded(
-                    child: Slider(
-                      value: _volume,
-                      min: 0.0,
-                      max: 1.0,
-                      onChanged: (val) {
-                        setState(() => _volume = val);
-                        _audioService.setVolume(val);
-                      },
+                  IconButton(
+                    icon: Icon(
+                      Icons.shuffle_rounded,
+                      color: _audioService.isShuffle ? theme.colorScheme.primary : null,
                     ),
+                    onPressed: () {
+                      _audioService.toggleShuffle();
+                      setState(() {});
+                    },
                   ),
-                  const Icon(Icons.volume_up_rounded, size: 20, color: Colors.grey),
+                  IconButton(
+                    icon: const Icon(Icons.skip_previous_rounded, size: 32),
+                    onPressed: _audioService.playlist.length > 1 ? _audioService.previousTrack : null,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.replay_10_rounded),
+                    onPressed: () => _audioService.seekRelative(-10),
+                  ),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      shape: const CircleBorder(),
+                      padding: const EdgeInsets.all(18),
+                    ),
+                    onPressed: () => _isPlaying ? _audioService.pause() : _audioService.play(),
+                    child: Icon(_isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 34),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.forward_10_rounded),
+                    onPressed: () => _audioService.seekRelative(10),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.skip_next_rounded, size: 32),
+                    onPressed: _audioService.playlist.length > 1 ? _audioService.nextTrack : null,
+                  ),
+                  IconButton(
+                    icon: Icon(
+                      _audioService.repeatMode == AudioRepeatMode.one
+                          ? Icons.repeat_one_rounded
+                          : Icons.repeat_rounded,
+                      color: _audioService.repeatMode != AudioRepeatMode.off
+                          ? theme.colorScheme.primary
+                          : null,
+                    ),
+                    onPressed: () {
+                      _audioService.toggleRepeatMode();
+                      setState(() {});
+                    },
+                  ),
                 ],
               ),
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 8,
+                children: [0.75, 1.0, 1.25, 1.5, 2.0].map((spd) {
+                  return ChoiceChip(
+                    label: Text('${spd}x', style: const TextStyle(fontSize: 11)),
+                    selected: (_speed - spd).abs() < 0.05,
+                    onSelected: (_) async {
+                      await _audioService.setSpeed(spd);
+                      if (mounted) setState(() => _speed = spd);
+                    },
+                  );
+                }).toList(),
+              ),
+              const Spacer(),
             ],
           ),
         ),

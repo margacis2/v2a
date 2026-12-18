@@ -56,6 +56,8 @@ class _FilePickerScreenState extends State<FilePickerScreen> {
         'flac',
         'ogg',
         'opus',
+        'aiff',
+        'aif',
       ];
 
       List<PlatformFile> pickedFiles = [];

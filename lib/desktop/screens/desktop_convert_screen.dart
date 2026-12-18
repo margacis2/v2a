@@ -3,12 +3,14 @@ import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
+import '../../models/audio_processing_config.dart';
 import '../../models/conversion_config.dart';
 import '../../models/conversion_job.dart';
 import '../../models/media_file.dart';
 import '../../services/desktop_media_engine.dart';
 import '../../services/job_queue_service.dart';
 import '../../services/output_manager.dart';
+import '../../widgets/audio_processing_panel.dart';
 
 class DesktopConvertScreen extends StatefulWidget {
   final String? initialFilePath;
@@ -64,6 +66,7 @@ class _DesktopConvertScreenState extends State<DesktopConvertScreen> {
 
   double _fadeInSec = 0.0;
   double _fadeOutSec = 0.0;
+  AudioProcessingConfig _processing = const AudioProcessingConfig();
 
   // Metadata Tags & Artwork
   final TextEditingController _titleController = TextEditingController();
@@ -142,7 +145,7 @@ class _DesktopConvertScreenState extends State<DesktopConvertScreen> {
                   type: FileType.custom,
       allowedExtensions: [
         'mp4', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'webm', '3gp', 'm4v', 'ts', 'mts',
-        'mp3', 'aac', 'm4a', 'wav', 'flac', 'ogg', 'opus',
+        'mp3', 'aac', 'm4a', 'wav', 'flac', 'ogg', 'opus', 'aiff', 'aif',
       ],
     );
 
@@ -151,6 +154,28 @@ class _DesktopConvertScreenState extends State<DesktopConvertScreen> {
       if (paths.isNotEmpty) {
         _loadFiles(paths);
       }
+    }
+  }
+
+  Future<void> _pickFolder() async {
+    final dirPath = await FilePicker.getDirectoryPath();
+    if (dirPath == null || dirPath.isEmpty) return;
+    const exts = {
+      'mp4', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'webm', '3gp', 'm4v', 'ts', 'mts',
+      'mp3', 'aac', 'm4a', 'wav', 'flac', 'ogg', 'opus', 'aiff', 'aif',
+    };
+    final collected = <String>[];
+    await for (final e in Directory(dirPath).list(recursive: false, followLinks: false)) {
+      if (e is File && exts.contains(p.extension(e.path).toLowerCase().replaceAll('.', ''))) {
+        collected.add(e.path);
+      }
+    }
+    if (collected.isNotEmpty) {
+      await _loadFiles(collected);
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No supported media files found in folder')),
+      );
     }
   }
 
@@ -398,6 +423,7 @@ class _DesktopConvertScreenState extends State<DesktopConvertScreen> {
               silenceTrimMode: _silenceTrimMode,
               fadeInSec: _fadeInSec,
               fadeOutSec: _fadeOutSec,
+              processing: _processing,
               metadata: metadataTags.copyWith(
                 language: track.language ?? metadataTags.language,
                 title: track.title ?? metadataTags.title,
@@ -436,6 +462,7 @@ class _DesktopConvertScreenState extends State<DesktopConvertScreen> {
             silenceTrimMode: _silenceTrimMode,
             fadeInSec: _fadeInSec,
             fadeOutSec: _fadeOutSec,
+            processing: _processing,
             metadata: metadataTags,
           ),
         );
@@ -499,6 +526,16 @@ class _DesktopConvertScreenState extends State<DesktopConvertScreen> {
                 ),
                 Row(
                   children: [
+                    OutlinedButton.icon(
+                      onPressed: _pickFolder,
+                      icon: const Icon(Icons.create_new_folder_outlined),
+                      label: const Text('Import Folder'),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
                     OutlinedButton.icon(
                       onPressed: _pickFiles,
                       icon: const Icon(Icons.playlist_add_rounded),
@@ -1379,6 +1416,13 @@ class _DesktopConvertScreenState extends State<DesktopConvertScreen> {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 16),
+          const Divider(height: 1),
+          const SizedBox(height: 14),
+          AudioProcessingPanel(
+            config: _processing,
+            onChanged: (c) => setState(() => _processing = c),
           ),
         ],
       ),

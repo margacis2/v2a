@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/app_state_provider.dart';
+import '../services/audio_player_service.dart';
 import '../services/feedback_service.dart';
+import '../services/github_update_service.dart';
 import '../services/job_queue_service.dart';
 import '../widgets/v2a_logo_widget.dart';
-import 'home_screen.dart';
+import 'main_navigation_shell.dart';
 import 'onboarding_screen.dart';
 
 class SplashScreen extends StatefulWidget {
@@ -69,7 +71,11 @@ class _SplashScreenState extends State<SplashScreen>
         appState.init(),
         queueService.init(),
         feedbackService.init(),
+        AudioPlayerService().init(),
       ]);
+      if (appState.autoCheckUpdates) {
+        GitHubUpdateService().checkForUpdatesIfDue();
+      }
     } catch (e) {
       debugPrint('[SplashScreen] Warmup exception (gracefully handled): $e');
     }
@@ -88,7 +94,7 @@ class _SplashScreenState extends State<SplashScreen>
   void _navigateToNext() {
     final appState = Provider.of<AppStateProvider>(context, listen: false);
     final destination = appState.isOnboardingCompleted
-        ? const HomeScreen()
+        ? const MainNavigationShell()
         : const OnboardingScreen();
 
     Navigator.of(context).pushReplacement(

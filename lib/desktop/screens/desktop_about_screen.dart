@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import '../../models/app_info.dart';
 import '../../services/desktop_media_engine.dart';
+import '../../widgets/github_update_card.dart';
 
 class DesktopAboutScreen extends StatefulWidget {
   const DesktopAboutScreen({super.key});
@@ -64,15 +66,15 @@ class _DesktopAboutScreenState extends State<DesktopAboutScreen> {
                   ),
                   const SizedBox(height: 16),
                   Text(
-                    'V2A — Video to Audio Studio',
+                    AppInfo.appTitle,
                     style: theme.textTheme.headlineSmall?.copyWith(
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                   const SizedBox(height: 4),
-                  const Text(
-                    'Version 1.2.1 Desktop • Native 64-bit Software',
-                    style: TextStyle(fontSize: 13, color: Colors.grey, fontWeight: FontWeight.w500),
+                  Text(
+                    'Version ${AppInfo.fullVersion} Desktop • Maintained by ${AppInfo.developerName}',
+                    style: const TextStyle(fontSize: 13, color: Colors.grey, fontWeight: FontWeight.w500),
                   ),
                   const SizedBox(height: 10),
                   Container(
@@ -173,6 +175,8 @@ class _DesktopAboutScreenState extends State<DesktopAboutScreen> {
                 ],
               ),
             ),
+            const SizedBox(height: 24),
+            const GitHubUpdateCard(),
           ],
         ),
       ),

@@ -6,7 +6,7 @@ import '../models/conversion_job.dart';
 import '../services/audio_player_service.dart';
 import '../utils/app_transitions.dart';
 import 'audio_player_screen.dart';
-import 'home_screen.dart';
+import 'main_navigation_shell.dart';
 
 class ResultScreen extends StatelessWidget {
   final ConversionJob job;
@@ -88,7 +88,7 @@ class ResultScreen extends StatelessWidget {
           icon: const Icon(Icons.arrow_back),
           onPressed: () {
             Navigator.of(context).pushAndRemoveUntil(
-              MaterialPageRoute(builder: (_) => const HomeScreen()),
+              MaterialPageRoute(builder: (_) => const MainNavigationShell()),
               (route) => false,
             );
           },
@@ -244,7 +244,7 @@ class ResultScreen extends StatelessWidget {
             OutlinedButton.icon(
               onPressed: () {
                 Navigator.of(context).pushAndRemoveUntil(
-                  MaterialPageRoute(builder: (_) => const HomeScreen()),
+                  MaterialPageRoute(builder: (_) => const MainNavigationShell()),
                   (route) => false,
                 );
               },

@@ -66,7 +66,7 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
     final queue = Provider.of<JobQueueService>(context);
 
     final completedJobs = queue.jobs.where((j) => j.status == JobStatus.completed).length;
-    final activeJobs = queue.jobs.where((j) => j.status == JobStatus.running || j.status == JobStatus.queued).length;
+    final activeJobs = queue.activeJobCount;
 
     return Scaffold(
       backgroundColor: isDark ? const Color(0xFF13151B) : const Color(0xFFF8FAFC),
