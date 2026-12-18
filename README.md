@@ -22,23 +22,32 @@
 
 ## Release Downloads (Version `2.0.0+200`)
 
-All release assets and verification checksums are published at the official [V2A 2.0.0 GitHub Release](https://github.com/margacis2/v2a/releases/tag/v2.0.0).
+All release assets and [SHA256SUMS.txt](https://github.com/margacis2/v2a/releases/download/v2.0.0/SHA256SUMS.txt) are published at the official [V2A 2.0.0 GitHub Release](https://github.com/margacis2/v2a/releases/tag/v2.0.0). Binary installers and APKs are distributed exclusively via GitHub Releases and are not committed to source control.
 
 ### Android Deliverables (`com.v2a.converter.v2a`)
 
-| Target Architecture | File Name | Size | Version Code | SHA-256 Checksum |
+| Target Architecture | File Name | Size | Version Code | GitHub Release SHA-256 Checksum |
 |---|---|---|---|---|
-| **ARM64-v8a (Recommended)** | `V2A-arm64-v8a-release.apk` | 64.46 MB | `2200` | `c437126fa3c4a3cb59d392b1c7c915652a8c0d5bb560fe2cabc5d6077c7e4184` |
-| **ARMv7-a (32-bit)** | `V2A-armeabi-v7a-release.apk` | 98.59 MB | `1200` | `76039f7b17f88853f7394eee95215586036a5da7e5d7214c6928b0f3a1b53fd6` |
-| **x86_64** | `V2A-x86_64-release.apk` | 72.07 MB | `4200` | `f73fb863f2adc2d5b6403cd79e212a9233b08c17e65101fa30f1e00190d035fc` |
-| **Universal APK** | `V2A-universal-release.apk` | 231.12 MB | `200` | `74107cf3d8fa654766b8d7e279a909869301dfc458afd512c544bca6e6dc901b` |
-| **Android App Bundle** | `V2A-release.aab` | 144.45 MB | `200` | `d89f2546772c278f1e9b941a1e03fc4571e5effcac3356eca12e5dddc91b312d` |
+| **ARM64-v8a (Recommended)** | [`V2A-arm64-v8a-release.apk`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-arm64-v8a-release.apk) | 64.46 MB | `2200` | `ced55c494441295d78bdf86002cccc5be0ebd3b5e87b31a94594ec63cabcddea` |
+| **ARMv7-a (32-bit)** | [`V2A-armeabi-v7a-release.apk`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-armeabi-v7a-release.apk) | 98.59 MB | `1200` | `f3bcefd5662e57244088162bcd375b98913d8ced85b1067aeacb4a3f0927541d` |
+| **x86_64** | [`V2A-x86_64-release.apk`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-x86_64-release.apk) | 72.07 MB | `4200` | `bc11324952d8243eeba2910ad4c4a31c3ad89f6df3332f1f6a95a20b0efbe57d` |
+| **Universal APK** | [`V2A-universal-release.apk`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-universal-release.apk) | 231.12 MB | `200` | `a96b0d79c329b73d03e0ac4ac784c64d9d6e530c4ec45833f7ff5fb8d06e5309` |
+| **Android App Bundle** | [`V2A-release.aab`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-release.aab) | 144.46 MB | `200` | `ac3efa9c2eea121e7ed39b434e029796e6162abdd9b0ef23e92cfea802c4b06a` |
 
-> **Upgrade Note:** Locally verified Android release builds are signed with the Android Debug keystore (`SHA-256: b031b6f6bd6fa680c1c19c60978c3fea0a1bbc54c875f4583d2ca77284cc993e`). Because automated GitHub Actions builds use ephemeral runner debug keystores unless a dedicated signing secret is provisioned, Android may require uninstalling a previous CI-signed APK before installing a differently signed build.
+> **Upgrade Note:** Automated GitHub Actions builds use ephemeral runner debug keystores unless a dedicated signing secret is provisioned; Android may require uninstalling a previous differently signed build before installing an update.
 
 ### Desktop Deliverables (`com.v2a.converter.desktop`)
 
-Desktop binaries (`.exe`, `.msi`, `.zip`, `.dmg`, `.pkg`, `.deb`, `.rpm`, `.AppImage`, `.tar.gz`) are built and packaged through the multi-platform GitHub Actions release pipeline (`.github/workflows/desktop_release.yml`).
+| Platform | Package | Size | GitHub Release SHA-256 Checksum |
+|---|---|---|---|
+| **Windows x64** | [`V2A-Setup-2.0.0-x64.exe`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-Setup-2.0.0-x64.exe) | 41.91 MB | `25c64fcb14570bdc2731817b949669ae9024773204709a340e21d1c69ef6c9b2` |
+| **Windows x64 (Portable)** | [`V2A-2.0.0-Windows-x64-Portable.zip`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-2.0.0-Windows-x64-Portable.zip) | 58.46 MB | `f5280e3a0b12ac447b6df1e8804cb2036d8ad8d06626fd190fc71b5d1d114dce` |
+| **macOS Universal** | [`V2A-2.0.0-macOS.dmg`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-2.0.0-macOS.dmg) | 62.91 MB | `2cc9fedb75b96e496eb8c49094d4041639dc409e24a51d46fa41741997fae801` |
+| **macOS Universal PKG** | [`V2A-2.0.0-macOS.pkg`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-2.0.0-macOS.pkg) | 57.13 MB | `70abd99c192762f2b8dc72dee925d81493d5530fb04d721d579f5183a1395a8f` |
+| **Linux x64 (.deb)** | [`V2A-2.0.0-Linux-x64.deb`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-2.0.0-Linux-x64.deb) | 17.28 MB | `df48575e4e10dd875bc4ae29d9972f57d1c14e4028e8dda7fb4bebb9bb104170` |
+| **Linux x64 (.rpm)** | [`V2A-2.0.0-Linux-x64.rpm`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-2.0.0-Linux-x64.rpm) | 17.30 MB | `c66243ac773e70945a7d5f4e0d9f667a12c95789eb283e093021fea3838c0c0a` |
+| **Linux x64 (AppImage)** | [`V2A-2.0.0-x86_64.AppImage`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-2.0.0-x86_64.AppImage) | 20.17 MB | `153956764848917be84b0aee48c080be07a58d0921ae8272c4dcf58adc9b461c` |
+| **Linux x64 (Portable)** | [`V2A-2.0.0-Linux-x64-Portable.tar.gz`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-2.0.0-Linux-x64-Portable.tar.gz) | 20.79 MB | `6fa0bb46fc84a0ff799dc822a6bcd06f2fc2fefa5750bc396e03e238a67f55b9` |
 
 ---
 
