@@ -1,61 +1,42 @@
-# V2A 2.0.0 — Audio Conversion Studio
+# V2A 2.0.1 — Critical Architecture Repair & Complete Media Experience
 
-**Version:** `2.0.0+200` · **Tag:** `v2.0.0` · **Maintainer:** TAMILSELVAN (`https://github.com/margacis2`)  
-**Repository:** `https://github.com/margacis2/v2a` · **Application ID:** `com.v2a.converter.v2a`
+**Version:** `2.0.1+201` · **Tag Target:** `v2.0.1` · **Repository:** `https://github.com/margacis2/v2a` · **Application ID:** `com.v2a.converter.v2a`
 
-V2A 2.0.0 transforms the application into a lightweight, privacy-focused, offline-first Video-to-Audio Conversion and Audio Editing Studio across Android and Desktop, with an upgraded Material 3 UI, 8 output formats, Smart Conversion Planner, genuine waveform multi-region editor, 10-band EQ & FFT noise reduction studio, lossless metadata editor, organized Audio Library with lock-screen playback, Android Share/Foreground Service integration, and an official GitHub release update checker.
-
----
-
-## Highlights & New Features
-
-- **Material 3 Studio UI + 4 Themes**: Unified 4-tab Android shell (**Home**, **Studio**, **Queue**, **Library**) with Light, Dark, **AMOLED Black**, and System themes, synced with Desktop Studio UI.
-- **8 Output Formats & Smart Conversion Planner**: Added **M4A (ipod)** and **AIFF (`pcm_s16be`)** alongside MP3, AAC, WAV, FLAC, OGG Vorbis, and Opus, with automatic compatibility checks, CBR/VBR support, and explicit processing method badges.
-- **Authentic Waveform Audio Editor**: Genuine PCM peak decoding and SHA-256 disk caching, `1x–20x` zoom + pan, draggable handles, millisecond timestamp editing, split, fade envelopes, 50-step Undo/Redo, and seamless segment/file merging.
-- **Audio Processing Studio**: 10-band equalizer (`31 Hz–16 kHz` + presets), Bass/Treble shelves, FFT noise reduction (`afftdn`), EBU R128 loudness normalization, silence detection & trimming, and channel routing.
-- **Lossless Metadata & Artwork Editor**: Edits ID3, Vorbis Comments, and MP4 tags plus cover art via stream copy without audio re-encoding.
-- **Bounded Batch Queue**: Configurable concurrency (`1–4` workers), pause/resume queue, cancel single/all, retry failed/interrupted, multi-select bulk delete, folder import, speed & ETA metrics, failure diagnostic sheet, and SQLite v3 crash recovery.
-- **Organized Audio Library & Background Player**: Search, format filters, sorting, persistent Playlists, Recently Played, FFprobe file details, collision-free rename, format folder organizer, SHA-256/filename duplicate detection, and `audio_service` lock-screen & notification controls.
-- **Android Native Integration**: Share Sheet / Open-With intent filters, `ConversionForegroundService`, native `StatFs` storage and thermal status reporting, and `MediaStore` export.
-- **Official GitHub Update Checker**: SemVer 2.0.0 comparison against `https://api.github.com/repos/margacis2/v2a/releases/latest`, offline/rate-limit resilience, response caching, ABI APK selection, download progress, ZIP/SHA-256/certificate validation, and standard Android install confirmation.
+V2A 2.0.1 repairs Android storage access, builds an in-app MediaStore + SAF media library with strict Video/Audio separation, centralizes all imported and converted media into a persistent SQLite v4 `MediaRepository` shared across Convert, Edit, Metadata, and Players, replaces the basic video preview with a full native Media3 ExoPlayer experience, upgrades the Audio Player controls, and fixes Android system Back navigation.
 
 ---
 
-## Key Bug Fixes
+## Key Architecture Repairs & Features
 
-1. Corrected microsecond vs millisecond progress parsing (`out_time_ms`) in `DesktopMediaEngine` that caused premature 99% progress jumps.
-2. Eliminated `-b:a 0k` invalid bitrate flags and corrected fade-out timing calculations on trimmed exports.
-3. Added pre-spawn cancellation guards, awaited stdout/stderr streams cleanly, and added mandatory FFprobe verification before completing any job.
-4. Fixed memory leaks across controller disposals, player stream subscriptions, and performance monitor subscriptions.
-5. Removed fabricated `128 GB` storage fallback and `Random()` visualizer bars.
-6. Eliminated concurrent `_isWritable` temporary filename collisions in `OutputManager` and repaired SQLite v3 state recovery across all active lifecycle stages.
-7. Fixed responsive layout overflows across narrow viewports (`320px–360px`).
+1. **Android Version-Aware Storage & In-App Media Library**
+   - Supports Android 14+ partial visual access (`READ_MEDIA_VISUAL_USER_SELECTED`), Android 13 (`READ_MEDIA_VIDEO` / `READ_MEDIA_AUDIO`), and Android <= 12 (`READ_EXTERNAL_STORAGE`), plus persisted SAF document & tree permissions — without `MANAGE_EXTERNAL_STORAGE` or hardcoded `/storage/emulated/0/...` output paths.
+   - Added `MediaBrowserScreen` with **All**, **Videos**, **Audio**, **Recent**, and **Folders** views, lazy thumbnails, grid/list layout, search, sort, multi-select, select-all, share, and SAF import.
 
----
+2. **Centralized `MediaRepository` & Automatic FFprobe Analysis**
+   - Single deduplicated `MediaAsset` identity stored in SQLite v4 (`media_assets`, `shared_selection`, `external_subtitles`), shared cleanly across **Video**, **Audio**, **Convert**, **Waveform Editor**, **Metadata Editor**, and players (`SharedAssetPickerStrip`).
+   - Automatic FFprobe media inspection and `MediaDetailsScreen` showing container format, resolution, frame rate, video/audio codecs and bitrates, audio tracks, and subtitle streams.
 
-## Performance & APK Optimization Notes
+3. **Native Media3 ExoPlayer Video Player & Upgraded Audio Player**
+   - `NativeVideoPlayerFactory.kt` + `VideoPlayerScreen`: Play/pause, seekable timeline, `-10s`/`+10s`, double-tap seeking, `0.25x–2.0x` playback speeds, Fit/Fill/Original aspect modes, fullscreen + orientation lock toggle, swipe brightness & volume gestures, Picture-in-Picture, resume playback position, live multi-audio track switching, and embedded + SAF `.srt`/`.vtt`/`.ass`/`.ssa` subtitles with sync offset and styling.
+   - Upgraded `AudioPlayerScreen` + `AudioPlayerService` with `MediaAsset` queues, `content://` URI playback, seekable waveform scrub bars, volume/mute controls, queue bottom sheet, and lock-screen/notification media controls.
 
-- Material Icons font asset was tree-shaken in release builds (`1,645,184` bytes -> `23,328` bytes, **98.6% reduction**), unused `cupertino_icons` removed, and Android R8 code/resource shrinking enabled.
-- Split-per-ABI builds (`arm64-v8a`, `armeabi-v7a`, `x86_64`) keep recommended ARM64 downloads at **64.46 MB** while preserving full FFmpeg video/audio decoding, MJPEG thumbnail extraction, and all DSP filters under GPLv3 compliance.
-- Bounded worker concurrency, thermal throttling checks, streaming pipe PCM waveform extraction, and SHA-256 waveform caching minimize RAM/CPU spikes on mobile hardware.
+4. **5-Tab Shell Navigation & Hierarchical Android Back Handling**
+   - Updated bottom navigation to **Home**, **Video**, **Audio**, **Tools**, and **Library**, with `PopScope` Back unwinding across selection modes, folders, search, section sub-tabs, tab history, and double-back confirmation at Home.
 
----
-
-## Android Release Deliverables (`dist/android/`)
-
-| Architecture / Artifact | Filename | Size | Version Code | SHA-256 Checksum |
-|---|---|---|---|---|
-| **ARM64-v8a (Recommended)** | `V2A-arm64-v8a-release.apk` | 64.46 MB (`67,591,886` B) | `2200` | `c437126fa3c4a3cb59d392b1c7c915652a8c0d5bb560fe2cabc5d6077c7e4184` |
-| **ARMv7-a (32-bit)** | `V2A-armeabi-v7a-release.apk` | 98.59 MB (`103,382,782` B) | `1200` | `76039f7b17f88853f7394eee95215586036a5da7e5d7214c6928b0f3a1b53fd6` |
-| **x86_64** | `V2A-x86_64-release.apk` | 72.07 MB (`75,570,657` B) | `4200` | `f73fb863f2adc2d5b6403cd79e212a9233b08c17e65101fa30f1e00190d035fc` |
-| **Universal APK** | `V2A-universal-release.apk` | 231.12 MB (`242,346,333` B) | `200` | `74107cf3d8fa654766b8d7e279a909869301dfc458afd512c544bca6e6dc901b` |
-| **Android App Bundle** | `V2A-release.aab` | 144.45 MB (`151,471,669` B) | `200` | `d89f2546772c278f1e9b941a1e03fc4571e5effcac3356eca12e5dddc91b312d` |
-
-**Android Signing Certificate (local build verification):** `C=US, O=Android, CN=Android Debug` (SHA-256: `b031b6f6bd6fa680c1c19c60978c3fea0a1bbc54c875f4583d2ca77284cc993e`).
+5. **Clean Identity & UI Polish**
+   - Removed developer name attribution throughout UI strings, settings/about cards, tests, installer scripts, and documentation.
 
 ---
 
-## Known Issues & Environment Notes
+## Verified Local Android Release Builds (`2.0.1+201`, Local Build Directory)
 
-- **Signing Certificate Continuity Across Builds**: Locally compiled APKs use the local debug signing certificate (`b031b6f6...`), whereas previous CI releases were signed with an ephemeral GitHub Actions debug keystore (`1ae60385...` observed on prior v1.2.3 device install). In-place upgrades require identical signing certificates; users switching between CI-signed and locally signed builds must uninstall the old build first.
-- **Physical Device & Desktop Native Build Scope**: See `V2A_2.0_TEST_REPORT.md` for full scope details — automated desktop VM unit/widget/FFmpeg E2E tests (`65` tests) and release Android APK/AAB + `aapt2`/`apksigner` checks executed cleanly, while the previously inspected Android 15 phone (`SHRK425CB028608`) disconnected prior to release installation and native desktop installers require CI/OS-native C++/Xcode/GTK toolchains.
+*(Note: Release APK artifacts are verified locally and are excluded from Git source control; GitHub Release publication is intentionally deferred until on-device integration testing and release authorization are completed.)*
+
+| Architecture / Artifact | Version Code | Size | SHA-256 Checksum |
+|---|---|---|---|
+| **ARM64-v8a** (`app-arm64-v8a-release.apk`) | `2201` | 66.00 MB (`69,204,640` B) | `594d569d4e83cc599f5917c9a08e4b4e3e0f9898d8ba5eda5d91fe77461a95ee` |
+| **ARMv7-a** (`app-armeabi-v7a-release.apk`) | `1201` | 100.12 MB (`104,979,152` B) | `d7768e086f2b2501d221c288b2c62ed869ede51e0aaff6879fe8ac4968cb4de7` |
+| **x86_64** (`app-x86_64-release.apk`) | `4201` | 73.61 MB (`77,183,411` B) | `e0e4fd41b25dee51153b602c298b68f63fcd47092503884c051bb223f7cea83b` |
+| **Universal APK** (`app-release.apk`) | `201` | 233.39 MB (`244,729,139` B) | `4b5ff9651ec4d6343b6a9efcf369d601e06024d18a9641564c78a7b644e96817` |
+
+**Local APK Signing Certificate (`apksigner verify`):** `CN=Android Debug` (SHA-256: `b031b6f6bd6fa680c1c19c60978c3fea0a1bbc54c875f4583d2ca77284cc993e`)

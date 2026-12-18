@@ -1,16 +1,16 @@
-# V2A — Audio Conversion Studio (`2.0.0+200`)
+# V2A — Audio Conversion Studio (`2.0.1+201`)
 
 <p align="center">
   <img src="android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="96" height="96" alt="V2A Logo" />
 </p>
 
 <p align="center">
-  <b>Privacy-first Video-to-Audio Conversion, Waveform Editing, and Audio Processing Studio for Android and Desktop.</b><br>
-  Maintained by <b>TAMILSELVAN</b> (<a href="https://github.com/margacis2">@margacis2</a>)
+  <b>Privacy-first Video-to-Audio Conversion, Media Library, Media3 Playback, Waveform Editing, and Audio Processing Studio for Android and Desktop.</b><br>
+  Project Repository: <a href="https://github.com/margacis2/v2a">github.com/margacis2/v2a</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/margacis2/v2a/releases/tag/v2.0.0"><img src="https://img.shields.io/badge/Release-v2.0.0-blue?style=flat-square" alt="Latest Release v2.0.0" /></a>
+  <a href="https://github.com/margacis2/v2a/releases"><img src="https://img.shields.io/badge/Releases-v2.0.0%20%7C%202.0.1-blue?style=flat-square" alt="Releases" /></a>
   <img src="https://img.shields.io/badge/Platform-Android%20|%20Windows%20|%20macOS%20|%20Linux-brightgreen?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/Android%20App%20ID-com.v2a.converter.v2a-success?style=flat-square" alt="Android ID" />
   <img src="https://img.shields.io/badge/Desktop%20App%20ID-com.v2a.converter.desktop-blueviolet?style=flat-square" alt="Desktop ID" />
@@ -20,92 +20,71 @@
 
 ---
 
-## Release Downloads (Version `2.0.0+200`)
+## Release Status (`2.0.1+201`)
 
-All release assets and [SHA256SUMS.txt](https://github.com/margacis2/v2a/releases/download/v2.0.0/SHA256SUMS.txt) are published at the official [V2A 2.0.0 GitHub Release](https://github.com/margacis2/v2a/releases/tag/v2.0.0). Binary installers and APKs are distributed exclusively via GitHub Releases and are not committed to source control.
-
-### Android Deliverables (`com.v2a.converter.v2a`)
-
-| Target Architecture | File Name | Size | Version Code | GitHub Release SHA-256 Checksum |
-|---|---|---|---|---|
-| **ARM64-v8a (Recommended)** | [`V2A-arm64-v8a-release.apk`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-arm64-v8a-release.apk) | 64.46 MB | `2200` | `ced55c494441295d78bdf86002cccc5be0ebd3b5e87b31a94594ec63cabcddea` |
-| **ARMv7-a (32-bit)** | [`V2A-armeabi-v7a-release.apk`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-armeabi-v7a-release.apk) | 98.59 MB | `1200` | `f3bcefd5662e57244088162bcd375b98913d8ced85b1067aeacb4a3f0927541d` |
-| **x86_64** | [`V2A-x86_64-release.apk`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-x86_64-release.apk) | 72.07 MB | `4200` | `bc11324952d8243eeba2910ad4c4a31c3ad89f6df3332f1f6a95a20b0efbe57d` |
-| **Universal APK** | [`V2A-universal-release.apk`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-universal-release.apk) | 231.12 MB | `200` | `a96b0d79c329b73d03e0ac4ac784c64d9d6e530c4ec45833f7ff5fb8d06e5309` |
-| **Android App Bundle** | [`V2A-release.aab`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-release.aab) | 144.46 MB | `200` | `ac3efa9c2eea121e7ed39b434e029796e6162abdd9b0ef23e92cfea802c4b06a` |
-
-> **Upgrade Note:** Automated GitHub Actions builds use ephemeral runner debug keystores unless a dedicated signing secret is provisioned; Android may require uninstalling a previous differently signed build before installing an update.
-
-### Desktop Deliverables (`com.v2a.converter.desktop`)
-
-| Platform | Package | Size | GitHub Release SHA-256 Checksum |
-|---|---|---|---|
-| **Windows x64** | [`V2A-Setup-2.0.0-x64.exe`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-Setup-2.0.0-x64.exe) | 41.91 MB | `25c64fcb14570bdc2731817b949669ae9024773204709a340e21d1c69ef6c9b2` |
-| **Windows x64 (Portable)** | [`V2A-2.0.0-Windows-x64-Portable.zip`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-2.0.0-Windows-x64-Portable.zip) | 58.46 MB | `f5280e3a0b12ac447b6df1e8804cb2036d8ad8d06626fd190fc71b5d1d114dce` |
-| **macOS Universal** | [`V2A-2.0.0-macOS.dmg`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-2.0.0-macOS.dmg) | 62.91 MB | `2cc9fedb75b96e496eb8c49094d4041639dc409e24a51d46fa41741997fae801` |
-| **macOS Universal PKG** | [`V2A-2.0.0-macOS.pkg`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-2.0.0-macOS.pkg) | 57.13 MB | `70abd99c192762f2b8dc72dee925d81493d5530fb04d721d579f5183a1395a8f` |
-| **Linux x64 (.deb)** | [`V2A-2.0.0-Linux-x64.deb`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-2.0.0-Linux-x64.deb) | 17.28 MB | `df48575e4e10dd875bc4ae29d9972f57d1c14e4028e8dda7fb4bebb9bb104170` |
-| **Linux x64 (.rpm)** | [`V2A-2.0.0-Linux-x64.rpm`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-2.0.0-Linux-x64.rpm) | 17.30 MB | `c66243ac773e70945a7d5f4e0d9f667a12c95789eb283e093021fea3838c0c0a` |
-| **Linux x64 (AppImage)** | [`V2A-2.0.0-x86_64.AppImage`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-2.0.0-x86_64.AppImage) | 20.17 MB | `153956764848917be84b0aee48c080be07a58d0921ae8272c4dcf58adc9b461c` |
-| **Linux x64 (Portable)** | [`V2A-2.0.0-Linux-x64-Portable.tar.gz`](https://github.com/margacis2/v2a/releases/download/v2.0.0/V2A-2.0.0-Linux-x64-Portable.tar.gz) | 20.79 MB | `6fa0bb46fc84a0ff799dc822a6bcd06f2fc2fefa5750bc396e03e238a67f55b9` |
+- **Current Source Version:** `2.0.1+201` (`Android` Application ID: `com.v2a.converter.v2a` · `Desktop` ID: `com.v2a.converter.desktop`)
+- **Official Published Releases:** [github.com/margacis2/v2a/releases](https://github.com/margacis2/v2a/releases) (Binary APK/AAB and desktop installer packages are distributed exclusively through GitHub Releases / GitHub Actions and are never committed to source control.)
 
 ---
 
-## Core Architecture & Features in V2A 2.0.0
+## What Was Fixed & Implemented in V2A 2.0.1
 
-### 1. Material 3 Studio Interface & Themes
-- **4-Tab Mobile Navigation Shell**: **Home**, **Studio** (`Convert`, `Editor`, `Metadata`), **Queue**, and **Library**, paired with a persistent mini-player bar and app-bar **Settings & Updates** access.
-- **Desktop Studio Shell**: 8-item native sidebar synchronized with the unified conversion planner, waveform editor engine, lossless tag editor, theme system, and GitHub release updater.
-- **Four Theme Modes**: Light, Dark, **AMOLED Black** (`#000000`), and System default.
+### 1. Android Version-Aware Storage Permissions & In-App Media Browser
+- **Granular Media Permissions (`MediaStorageHelper.kt`, `MediaStorageBridge`)**:
+  - **Android 14+ (API 34+)**: Checks `READ_MEDIA_VIDEO`, `READ_MEDIA_AUDIO`, and `READ_MEDIA_VISUAL_USER_SELECTED` partial visual access without nagging loops or policy-violating `MANAGE_EXTERNAL_STORAGE`.
+  - **Android 13 (API 33)**: Requests `READ_MEDIA_VIDEO` and `READ_MEDIA_AUDIO`.
+  - **Android 12 and below (API <= 32)**: Requests `READ_EXTERNAL_STORAGE`.
+  - **Interactive Permission Flow (`PermissionGateCard`)**: Explains local offline-first access, handles denied / partial / permanently-denied recovery (retry or Android Settings shortcut), and provides **Storage Access Framework (`ACTION_OPEN_DOCUMENT`)** import and **SAF custom output directory (`ACTION_OPEN_DOCUMENT_TREE`)** with persisted URI permissions.
+- **Full In-App Media Browser (`MediaBrowserScreen`)**:
+  - Dedicated views for **All**, **Videos**, **Audio**, **Recent**, and **Folders** (`Downloads`, `Camera`, `Screen Recordings`, `Converted`, `Imported`, etc.) scanned lazily page-by-page from Android `MediaStore` without loading full files/thumbnails into RAM.
+  - Supports grid/list toggle, search, multi-criteria sort, lazy disk-cached thumbnails, multi-select, select all, pull-to-refresh, bulk share, and safe library removal.
 
-### 2. Smart Conversion Planner & Expanded Engine
-- **8 Output Formats**: **MP3** (`libmp3lame`), **AAC (ADTS)** (`aac`), **M4A (AAC)** (`ipod`), **WAV** (`pcm_s16le`), **FLAC** (`flac`), **Opus** (`libopus`), **OGG Vorbis** (`libvorbis`), and **AIFF** (`pcm_s16be`).
-- **Smart Conversion Planner** (`SmartConversionPlanner`):
-  - Displays selected processing method (`Fast Stream Copy`, `Lossless Conversion`, `High-Quality Encoding`, `Standard Encoding`) with compatibility warnings before execution.
-  - Strictly disables stream copy (`-c:a copy`) when target container/codec mismatches or when DSP/trim filters are enabled.
-  - Enforces Opus sample-rate constraints (`8/12/16/24/48 kHz`) and MP3 stereo channel caps (`<= 2` channels).
-- **Strict 7-Stage Lifecycle & Verification**:
-  - `QUEUED -> VALIDATING -> INSPECTING -> PREPARING -> RUNNING -> FINALIZING -> COMPLETED` (plus `PAUSED`, `CANCELLED`, `FAILED`, `INTERRUPTED`, `WAITING_FOR_STORAGE`).
-  - Uses atomic temporary staging and **mandatory FFprobe verification** before marking any job completed.
+### 2. Centralized `MediaRepository` & Unified Workspace Sharing
+- **`MediaRepository` + SQLite v4 (`DatabaseService`, `MediaAsset`)**:
+  - Every `MediaStore` item, SAF document, Android Share/Open-With item, or converted/edited output gets a single deterministic canonical `MediaAsset` identity stored in SQLite (`media_assets`, `shared_selection`, `external_subtitles`).
+  - Strict separation of **Video Library** (`MediaCategory.video`) and **Audio Library** (`MediaCategory.audio`): video files remain in the Video Library while exposing all internal audio & subtitle streams to **Convert**, **Audio Editor**, **Video Player**, **Metadata Editor**, and **Media Details** (`SharedAssetPickerStrip`). Extracted audio registers automatically into the **Audio Library**.
+- **Automatic FFprobe Media Analysis (`MediaMetadataService`, `MediaDetailsScreen`)**:
+  - Automatically probes resolution, frame rate, video codec/bitrate, container format, multi-track audio codecs/sample rates/channels, embedded subtitle streams, and ID3/MP4/Vorbis metadata/artwork cleanly over both local paths and Android `content://` SAF parameters, caching analysis until file size or modified timestamp changes.
 
-### 3. Authentic Waveform Audio Editor
-- Decodes genuine PCM peaks via `WaveformService` (streaming stdout pipe on desktop; chunked raw read on Android) with SHA-256 disk & memory caching — never displays fabricated waveforms.
-- Supports `1x–20x` timeline zoom + pan, draggable trim handles, millisecond timestamp editing (`MM:SS.mmm`), multi-region split/merge, per-region fade-in/fade-out envelopes, 50-step Undo/Redo, and external file merging.
+### 3. Media3 Video Player & Upgraded Audio Player
+- **Media3 ExoPlayer Video Player (`NativeVideoPlayerFactory.kt`, `VideoPlayerScreen`)**:
+  - Real `androidx.media3:media3-exoplayer` + `media3-ui` `PlayerView` supporting `content://` URIs cleanly.
+  - Full controls: play/pause, seekable timeline, drag-to-seek, `-10s`/`+10s` rewind/forward, double-tap seek, playback speed (`0.25x`–`2.0x`), fullscreen orientation toggle, Fit / Fill / Original aspect-ratio modes, swipe brightness & volume gestures, mute, auto-hiding overlay controls, Picture-in-Picture (`onPictureInPictureModeChanged`), playback position restoration, live multi-audio track switching, and embedded + external SAF `.srt`/`.vtt`/`.ass`/`.ssa` subtitles with live time-sync offset (`SubtitleSyncHelper`), font scaling, vertical position, and color styling.
+- **Upgraded Audio Player (`AudioPlayerService`, `AudioPlayerScreen`)**:
+  - Supports `MediaAsset` queues and `content://` URIs via `just_audio` + `audio_service` notification & lock-screen controls, authentic PCM seekable waveform scrubbing, album artwork/tags display, `0.5x`–`2.0x` speed, repeat/shuffle, volume/mute control, queue manager sheet, audio focus & headphone-disconnect interruption handling, and saved playback position restoration.
 
-### 4. Audio Processing Studio
-- Optional FFmpeg DSP chain with **10-band graphic EQ** (`31 Hz`–`16 kHz` + presets), **Bass & Treble shelves**, **Volume Gain** (`-24` to `+24 dB`), **EBU R128 Loudness Normalization** (`-16 LUFS`), **FFT Noise Reduction** (`afftdn`), **Silence Trimming** (`silenceremove`), **Fade In/Out**, and **Channel Routing** (Stereo Downmix, Mono Sum, Left Only, Right Only, Swap L/R).
+### 4. 5-Tab Studio Navigation & Proper Android Back Navigation
+- **5 Bottom Navigation Tabs (`MainNavigationShell`)**: **Home**, **Video**, **Audio**, **Tools**, and **Library**, plus Persistent Mini Audio Bar, active Batch Queue shortcut badge, and Settings/Updates in the app bar.
+- **Hierarchical Back Handling (`PopScope`)**: Pressing Back no longer exits V2A abruptly from inner views or tabs. Back unwinds step-by-step: fullscreen/dialog -> multi-select -> folder view -> search filter -> section sub-tab -> tab history -> Home root (requiring a double-back press confirmation to exit).
 
-### 5. Lossless Audio Metadata & Artwork Editor
-- Edits Title, Artist, Album, Genre, Year, Track #, and embedded front cover artwork (ID3, Vorbis Comments, MP4 `ipod` atoms) via stream copy without audio re-encoding, creating a separate tagged copy by default.
-
-### 6. Bounded Batch Queue & Audio Library
-- Configurable bounded parallel workers (`1–4` jobs) with Android thermal status awareness, pause/resume queue control, per-job cancellation, failure diagnostics viewer, bulk removal, and SQLite v3 recovery on restart.
-- Organized **Audio Library** with search, format filter chips, sorting, Playlists (`playlists` + `playlist_items`), Recently Played (`playback_history`), FFprobe inspector, safe collision-free rename, format folder organizer, SHA-256 + filename duplicate detector, and integrated `just_audio` + `audio_service` player with lock-screen & notification controls.
-
-### 7. Android Integration & GitHub Update Checker
-- Native **Android Share Sheet & Open-With** (`ACTION_SEND`, `ACTION_SEND_MULTIPLE`, `ACTION_VIEW`), SAF content URI resolution, `ConversionForegroundService` (`mediaProcessing` & `dataSync` foreground service types), `StatFs` real storage & thermal telemetry, and MediaStore Music export.
-- Official **GitHub Update Checker** querying `https://api.github.com/repos/margacis2/v2a/releases/latest` with strict SemVer 2.0.0 + prerelease comparison, API rate-limit/offline/cache handling, ABI APK selection, HTTPS streaming download progress, ZIP header + SHA-256 digest + Android package/certificate continuity verification, and standard Android `FileProvider` install confirmation UI.
+### 5. Core Studio Conversion, Waveform Editor, DSP & GitHub Updater
+- **8 Output Formats & Smart Conversion Planner**: **MP3** (`libmp3lame`), **AAC (ADTS)** (`aac`), **M4A** (`ipod`), **WAV** (`pcm_s16le`), **FLAC** (`flac`), **Opus** (`libopus`), **OGG Vorbis** (`libvorbis`), and **AIFF** (`pcm_s16be`), with 7-stage verified lifecycle (`QUEUED -> VALIDATING -> INSPECTING -> PREPARING -> RUNNING -> FINALIZING -> COMPLETED`), bounded parallel workers (`1–4`), and mandatory FFprobe output verification.
+- **Authentic Waveform Editor & Lossless Metadata Editor**: Genuine PCM peak decoding with stream-selection support for multi-track videos, temporary audio preview extraction for video files, `1x–20x` zoom, multi-region split/merge, fades, 50-step Undo/Redo, and explicit confirmation before overwriting originals during stream-copy metadata/artwork edits.
+- **Official GitHub Release Checker**: Queries `https://api.github.com/repos/margacis2/v2a/releases/latest` with strict SemVer 2.0.0 comparison, offline/rate-limit/cache handling, ABI matching, and verified APK download/install confirmation.
 
 ---
 
 ## Privacy & Offline-First Guarantee
 
-- 100% local processing: all media inspection, conversion, waveform decoding, DSP filtering, and metadata editing happen locally on device.
-- No accounts, no telemetry, no advertisements, and no media uploads.
-- Network requests occur strictly for official GitHub update checks (`https://api.github.com/repos/margacis2/v2a/...`) initiated manually or via the opt-in Settings toggle.
+- 100% local processing: media scanning, FFprobe inspection, conversion, waveform decoding, DSP filtering, video/audio playback, and metadata editing run locally on device.
+- No accounts, no analytics, no telemetry, no advertisements, and no media uploads.
+- Network access is used exclusively for user-triggered or opt-in periodic checks against `https://api.github.com/repos/margacis2/v2a/...`.
 
 ---
 
-## Building from Source
+## Building & Testing from Source
 
 ```bash
 git clone https://github.com/margacis2/v2a.git
 cd v2a
 flutter pub get
 
-# Static analysis & unit/widget/FFmpeg E2E tests (requires ffmpeg/ffprobe in PATH for E2E tests)
+# Static analysis & automated unit/widget test suite
 flutter analyze --no-fatal-infos lib test integration_test
 flutter test -j 1
+
+# Android device integration tests (with USB debugging device connected)
+flutter test integration_test/device_e2e_test.dart
 
 # Android release artifacts
 flutter build apk --split-per-abi --release --android-skip-build-dependency-validation
@@ -123,8 +102,8 @@ flutter build linux --release
 ## License
 
 - **Application Source Code**: [MIT License](LICENSE).
-- **Bundled FFmpeg Components**: Uses `ffmpeg_kit_flutter_new` (`ffmpeg-kit-full-gpl`) distributed under **GNU General Public License v3.0 (GPLv3)**; complete distributed binaries carrying GPLv3 FFmpeg libraries are subject to GPLv3 obligations.
+- **Bundled FFmpeg Components**: Uses `ffmpeg_kit_flutter_new` (`ffmpeg-kit-full-gpl`) distributed under **GNU General Public License v3.0 (GPLv3)**; distributed binaries carrying GPLv3 FFmpeg libraries are subject to GPLv3 obligations.
 
 ---
 
-**Developer:** TAMILSELVAN · [GitHub Profile](https://github.com/margacis2) · [Repository](https://github.com/margacis2/v2a) · [Releases](https://github.com/margacis2/v2a/releases)
+[GitHub Profile](https://github.com/margacis2) · [Repository](https://github.com/margacis2/v2a) · [Releases](https://github.com/margacis2/v2a/releases)

@@ -1,23 +1,28 @@
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
-import 'package:video_player/video_player.dart';
 import '../models/audio_processing_config.dart';
 import '../models/conversion_config.dart';
 import '../models/conversion_job.dart';
+import '../models/media_asset.dart';
 import '../models/media_file.dart';
 import '../providers/app_state_provider.dart';
 import '../services/conversion_planner.dart';
 import '../services/job_queue_service.dart';
 import '../services/media_metadata_service.dart';
+import '../services/media_repository.dart';
 import '../services/output_manager.dart';
 import '../widgets/audio_processing_panel.dart';
 import '../widgets/audio_trimmer_widget.dart';
 import '../widgets/bitrate_selector_widget.dart';
+import '../widgets/permission_gate_card.dart';
+import 'media_details_screen.dart';
 import 'studio_screen.dart';
+import 'video_player_screen.dart';
 
 class StudioConvertTab extends StatefulWidget {
   final StudioLaunchRequest? launchRequest;
@@ -42,6 +47,7 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
   };
 
   final List<MediaFile> _files = [];
+  final Map<String, MediaAsset> _assetsByPath = {};
   int _activeIndex = 0;
   final Map<String, AudioFormat> _perFileFormatOverrides = {};
   final Map<String, int> _perFileTrackOverrides = {};
@@ -49,6 +55,8 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
   bool _isInspecting = false;
   String _inspectStatus = '';
   int? _lastRequestId;
+  String? _lastSyncedRepoSelectionKey;
+  bool _suppressRepoListener = false;
 
   // Global defaults synced from AppState & user selection
   ConversionPreset _preset = ConversionPreset.custom;
@@ -81,16 +89,19 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
   final _yearController = TextEditingController();
   final _trackController = TextEditingController();
 
-  // Safe Preview Controller
-  VideoPlayerController? _videoController;
-  bool _videoReady = false;
-  String? _videoError;
+  // Shared MediaRepository state listener
+  late final VoidCallback _repoListener;
 
   @override
   void initState() {
     super.initState();
     _initDefaults();
+    _repoListener = _onRepoChanged;
+    MediaRepository().addListener(_repoListener);
     _consumeLaunchRequest(widget.launchRequest);
+    if (widget.launchRequest == null || widget.launchRequest!.filePaths.isEmpty) {
+      _syncFromSharedRepositoryIfNeeded();
+    }
   }
 
   @override
@@ -136,7 +147,7 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
 
   @override
   void dispose() {
-    _disposeVideoPreview();
+    MediaRepository().removeListener(_repoListener);
     _fileNameController.dispose();
     _titleController.dispose();
     _artistController.dispose();
@@ -147,15 +158,34 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
     super.dispose();
   }
 
-  void _disposeVideoPreview() {
-    _videoController?.pause();
-    _videoController?.dispose();
-    _videoController = null;
-    _videoReady = false;
-    _videoError = null;
+  void _onRepoChanged() {
+    if (!mounted || _suppressRepoListener) return;
+    _syncFromSharedRepositoryIfNeeded();
+  }
+
+  Future<void> _syncFromSharedRepositoryIfNeeded() async {
+    final repo = MediaRepository();
+    final batch = repo.selectedAssets;
+    final active = repo.activeAsset;
+    final targetAssets = batch.isNotEmpty
+        ? batch
+        : (active != null ? <MediaAsset>[active] : <MediaAsset>[]);
+    if (targetAssets.isEmpty) return;
+
+    final key = '${repo.activeAssetId}|${targetAssets.map((a) => a.id).join(',')}';
+    if (key == _lastSyncedRepoSelectionKey) return;
+    _lastSyncedRepoSelectionKey = key;
+    await _loadMediaAssets(targetAssets);
   }
 
   Future<void> _pickFiles() async {
+    if (!kIsWeb && Platform.isAndroid) {
+      final imported = await MediaRepository().importViaSaf(allowMultiple: true);
+      if (imported.isNotEmpty && mounted) {
+        await _loadMediaAssets(imported);
+      }
+      return;
+    }
     final picked = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: _supportedExts.toList(),
@@ -198,24 +228,87 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
     await _loadPaths(collected);
   }
 
+  Future<void> _loadMediaAssets(List<MediaAsset> assets) async {
+    if (assets.isEmpty) return;
+    setState(() {
+      _isInspecting = true;
+      _inspectStatus = 'Analyzing ${assets.length} shared media item(s)...';
+    });
+
+    final repo = MediaRepository();
+    final newlyLoaded = <MediaFile>[];
+    for (var i = 0; i < assets.length; i++) {
+      var asset = assets[i];
+      if (!asset.isAnalyzed) {
+        if (mounted) {
+          setState(() {
+            _inspectStatus = 'Analyzing ${i + 1} / ${assets.length}: ${asset.displayName}';
+          });
+        }
+        asset = await repo.analyzeAsset(asset);
+      }
+      final ref = asset.executableInputRef;
+      _assetsByPath[ref] = asset;
+      if (_files.any((existing) => existing.path == ref)) continue;
+      newlyLoaded.add(asset.toMediaFile());
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _files.addAll(newlyLoaded);
+      _isInspecting = false;
+      _inspectStatus = '';
+    });
+
+    if (_files.isNotEmpty) {
+      final targetIndex = newlyLoaded.isNotEmpty
+          ? _files.indexWhere((f) => f.path == newlyLoaded.first.path)
+          : _activeIndex.clamp(0, _files.length - 1);
+      await _selectActiveFile(targetIndex >= 0 ? targetIndex : 0);
+    }
+  }
+
   Future<void> _loadPaths(List<String> paths) async {
     setState(() {
       _isInspecting = true;
       _inspectStatus = 'Inspecting ${paths.length} media file(s)...';
     });
 
+    final repo = MediaRepository();
     final metaService = MediaMetadataService();
     final analyzedList = <MediaFile>[];
+    MediaAsset? firstAsset;
     for (var i = 0; i < paths.length; i++) {
       final path = paths[i];
-      if (_files.any((existing) => existing.path == path)) continue;
       if (mounted) {
         setState(() {
           _inspectStatus = 'Probing ${i + 1} / ${paths.length}: ${p.basename(path)}';
         });
       }
-      final analyzed = await metaService.analyzeMediaFile(path);
-      analyzedList.add(analyzed);
+      final imported = await repo.importUriOrPath(
+        contentUri: path,
+        filePath: path.startsWith('content://') ? null : path,
+        analyzeNow: true,
+      );
+      final media = imported != null
+          ? imported.toMediaFile()
+          : await metaService.analyzeMediaFile(path);
+      final asset = imported ?? MediaAsset.fromMediaFile(media);
+      _assetsByPath[media.path] = asset;
+      firstAsset ??= asset;
+      if (_files.any((existing) => existing.path == media.path)) continue;
+      analyzedList.add(media);
+    }
+
+    if (firstAsset != null) {
+      _suppressRepoListener = true;
+      try {
+        await repo.setActiveAsset(firstAsset);
+        _lastSyncedRepoSelectionKey =
+            '${repo.activeAssetId}|${repo.selectedAssetIds.join(',')}';
+      } finally {
+        _suppressRepoListener = false;
+      }
     }
 
     if (!mounted) return;
@@ -249,41 +342,21 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
     _yearController.text = tags?.year ?? '';
     _trackController.text = tags?.trackNumber ?? '';
 
-    await _initSafePreview(media);
-  }
-
-  Future<void> _initSafePreview(MediaFile media) async {
-    _disposeVideoPreview();
-    if (!media.hasVideo || media.isCorrupted) return;
-
-    if (Platform.isAndroid || Platform.isIOS) {
+    final asset = _assetsByPath[media.path];
+    if (asset != null) {
+      _suppressRepoListener = true;
       try {
-        final ctrl = VideoPlayerController.file(File(media.path));
-        await ctrl.initialize().timeout(const Duration(seconds: 4));
-        if (!mounted) {
-          ctrl.dispose();
-          return;
-        }
-        ctrl.addListener(() {
-          if (mounted && ctrl.value.hasError) {
-            setState(() {
-              _videoError = ctrl.value.errorDescription ?? 'Decoder error';
-              _videoReady = false;
-            });
-          } else if (mounted) {
-            setState(() {});
-          }
-        });
-        setState(() {
-          _videoController = ctrl;
-          _videoReady = true;
-          _videoError = null;
-        });
-      } catch (_) {
-        if (mounted) {
+        await MediaRepository().setActiveAsset(asset);
+        _lastSyncedRepoSelectionKey =
+            '${MediaRepository().activeAssetId}|${MediaRepository().selectedAssetIds.join(',')}';
+      } finally {
+        _suppressRepoListener = false;
+      }
+      if ((media.thumbnailPath == null || media.thumbnailPath!.isEmpty) && media.hasVideo) {
+        final thumb = await MediaRepository().ensureThumbnail(asset);
+        if (thumb != null && mounted) {
           setState(() {
-            _videoReady = false;
-            _videoError = 'Video preview codec fallback active (audio extraction still supported).';
+            _assetsByPath[media.path] = asset.copyWith(thumbnailPath: thumb);
           });
         }
       }
@@ -412,7 +485,8 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
 
     final jobs = <ConversionJob>[];
     for (final media in validFiles) {
-      final jobDir = _destinationMode == DestinationMode.besideOriginalFile
+      final jobDir = (!media.path.startsWith('content://') &&
+              _destinationMode == DestinationMode.besideOriginalFile)
           ? p.dirname(media.path)
           : targetDir;
       final fmt = _perFileFormatOverrides[media.path] ?? _format;
@@ -496,6 +570,24 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 36),
       children: [
+        ListenableBuilder(
+          listenable: MediaRepository(),
+          builder: (context, _) {
+            final repo = MediaRepository();
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: SharedAssetPickerStrip(
+                repo: repo,
+                selectedAssetId: activeMedia != null ? _assetsByPath[activeMedia.path]?.id : null,
+                onSelectAsset: (asset) async {
+                  await repo.setActiveAsset(asset);
+                  await _loadMediaAssets([asset]);
+                },
+                onImportNewSaf: _isInspecting ? null : _pickFiles,
+              ),
+            );
+          },
+        ),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -503,19 +595,20 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
             FilledButton.icon(
               onPressed: _isInspecting ? null : _pickFiles,
               icon: const Icon(Icons.add_rounded, size: 18),
-              label: Text(_files.isEmpty ? 'Select Video / Audio' : 'Add More Files'),
+              label: Text(_files.isEmpty ? 'Import Media (SAF)' : 'Add More Files'),
             ),
-            FilledButton.tonalIcon(
-              onPressed: _isInspecting ? null : _pickFolder,
-              icon: const Icon(Icons.create_new_folder_outlined, size: 18),
-              label: const Text('Import Folder'),
-            ),
+            if (kIsWeb || !Platform.isAndroid)
+              FilledButton.tonalIcon(
+                onPressed: _isInspecting ? null : _pickFolder,
+                icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+                label: const Text('Import Folder'),
+              ),
             if (_files.isNotEmpty)
               OutlinedButton.icon(
                 onPressed: () {
-                  _disposeVideoPreview();
                   setState(() {
                     _files.clear();
+                    _assetsByPath.clear();
                     _perFileFormatOverrides.clear();
                     _perFileTrackOverrides.clear();
                     _activeIndex = 0;
@@ -638,9 +731,7 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
                         onPressed: () {
                           setState(() {
                             _files.removeAt(i);
-                            if (_files.isEmpty) {
-                              _disposeVideoPreview();
-                            } else {
+                            if (_files.isNotEmpty) {
                               _activeIndex = _activeIndex.clamp(0, _files.length - 1);
                               _selectActiveFile(_activeIndex);
                             }
@@ -943,7 +1034,8 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
   }
 
   Widget _buildSafePreviewCard(ThemeData theme, MediaFile media) {
-    final thumbPath = media.thumbnailPath;
+    final asset = _assetsByPath[media.path] ?? MediaAsset.fromMediaFile(media);
+    final thumbPath = asset.thumbnailPath ?? media.thumbnailPath;
     return Card(
       elevation: 0,
       clipBehavior: Clip.antiAlias,
@@ -954,38 +1046,81 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (media.hasVideo) ...[
-            if (_videoReady && _videoController != null)
-              AspectRatio(
-                aspectRatio: _videoController!.value.aspectRatio > 0
-                    ? _videoController!.value.aspectRatio
-                    : 16 / 9,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    VideoPlayer(_videoController!),
-                    IconButton.filled(
-                      onPressed: () {
-                        if (_videoController!.value.isPlaying) {
-                          _videoController!.pause();
-                        } else {
-                          _videoController!.play();
-                        }
-                      },
-                      icon: Icon(
-                        _videoController!.value.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                      ),
+          if (media.hasVideo)
+            InkWell(
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => VideoPlayerScreen(
+                      playlist: [asset],
+                      onEditAudio: (a) => widget.onOpenInEditor?.call(a.executableInputRef),
                     ),
-                  ],
-                ),
-              )
-            else if (thumbPath != null && File(thumbPath).existsSync())
-              SizedBox(
-                height: 150,
+                  ),
+                );
+              },
+              child: SizedBox(
+                height: 168,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    Image.file(File(thumbPath), fit: BoxFit.cover),
+                    if (thumbPath != null && File(thumbPath).existsSync())
+                      Image.file(File(thumbPath), fit: BoxFit.cover)
+                    else
+                      Container(
+                        color: theme.colorScheme.surfaceContainerHighest,
+                        child: Icon(
+                          Icons.movie_rounded,
+                          size: 54,
+                          color: theme.colorScheme.primary,
+                        ),
+                      ),
+                    Container(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.black.withValues(alpha: 0.08),
+                            Colors.black.withValues(alpha: 0.55),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Center(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(24),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.play_arrow_rounded, color: Colors.white),
+                            SizedBox(width: 6),
+                            Text(
+                              'Play in Video Player',
+                              style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 12),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      left: 10,
+                      bottom: 10,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '${media.resolutionString}${asset.subtitleTracks.isNotEmpty ? ' • ${asset.subtitleTracks.length} sub' : ''}',
+                          style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ),
                     Positioned(
                       right: 10,
                       bottom: 10,
@@ -996,7 +1131,7 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
-                          media.resolutionString,
+                          media.formattedDuration,
                           style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
                         ),
                       ),
@@ -1004,15 +1139,7 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
                   ],
                 ),
               ),
-            if (_videoError != null)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                child: Text(
-                  _videoError!,
-                  style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant),
-                ),
-              ),
-          ],
+            ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             child: Row(
@@ -1024,6 +1151,23 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
                     '${media.primaryAudioTrack?.channels ?? 0} ch',
                     style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                   ),
+                ),
+                TextButton.icon(
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => MediaDetailsScreen(
+                          asset: asset,
+                          onEditAudio: () {
+                            Navigator.of(context).pop();
+                            widget.onOpenInEditor?.call(asset.executableInputRef);
+                          },
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.info_outline_rounded, size: 16),
+                  label: const Text('Details'),
                 ),
                 TextButton.icon(
                   onPressed: () => widget.onOpenInEditor?.call(media.path),

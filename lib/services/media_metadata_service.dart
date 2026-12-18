@@ -1,11 +1,13 @@
 import 'dart:io';
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit_config.dart';
 import 'package:ffmpeg_kit_flutter_new/ffprobe_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/return_code.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import '../models/conversion_job.dart';
+import '../models/media_asset.dart';
 import '../models/media_file.dart';
 import 'desktop_media_engine.dart';
 
@@ -26,48 +28,84 @@ class MediaMetadataService {
   factory MediaMetadataService() => _instance;
   MediaMetadataService._internal();
 
-  /// Inspects a video or audio file and extracts complete metadata without decoding the file
-  Future<MediaFile> analyzeMediaFile(String filePath) async {
+  static Future<String> resolveFfmpegInput(String uriOrPath) async {
+    if (!kIsWeb && Platform.isAndroid && uriOrPath.startsWith('content://')) {
+      final saf = await FFmpegKitConfig.getSafParameterForRead(uriOrPath);
+      if (saf != null && saf.isNotEmpty) return saf;
+    }
+    return uriOrPath;
+  }
+
+  static double? parseFrameRate(String? raw) {
+    if (raw == null || raw.isEmpty || raw == '0/0') return null;
+    if (raw.contains('/')) {
+      final parts = raw.split('/');
+      if (parts.length == 2) {
+        final numVal = double.tryParse(parts[0]);
+        final denVal = double.tryParse(parts[1]);
+        if (numVal != null && denVal != null && denVal > 0 && numVal > 0) {
+          return double.parse((numVal / denVal).toStringAsFixed(2));
+        }
+      }
+      return null;
+    }
+    final direct = double.tryParse(raw);
+    return (direct != null && direct > 0) ? direct : null;
+  }
+
+  /// Inspects a video or audio file (filesystem path OR Android `content://` URI)
+  /// and extracts complete stream, codec, subtitle, bitrate, fps, and metadata info.
+  Future<MediaFile> analyzeMediaFile(
+    String uriOrPath, {
+    String? knownFileName,
+    int? knownSizeBytes,
+  }) async {
     if (!kIsWeb && !Platform.isAndroid && !Platform.isIOS) {
-      return DesktopMediaEngine().inspectMedia(filePath);
+      return DesktopMediaEngine().inspectMedia(uriOrPath);
     }
 
-    final file = File(filePath);
-    if (!await file.exists()) {
-      return MediaFile(
-        path: filePath,
-        fileName: p.basename(filePath),
-        sizeBytes: 0,
-        duration: Duration.zero,
-        extension: p.extension(filePath),
-        isCorrupted: true,
-        validationError: 'File does not exist or access was revoked',
-      );
+    final isContentUri = uriOrPath.startsWith('content://');
+    int sizeBytes = knownSizeBytes ?? 0;
+
+    if (!isContentUri) {
+      final file = File(uriOrPath);
+      if (!await file.exists()) {
+        return MediaFile(
+          path: uriOrPath,
+          fileName: knownFileName ?? p.basename(uriOrPath),
+          sizeBytes: 0,
+          duration: Duration.zero,
+          extension: p.extension(uriOrPath),
+          isCorrupted: true,
+          validationError: 'File does not exist or access was revoked',
+        );
+      }
+      sizeBytes = await file.length();
+      if (sizeBytes <= 0) {
+        return MediaFile(
+          path: uriOrPath,
+          fileName: knownFileName ?? p.basename(uriOrPath),
+          sizeBytes: 0,
+          duration: Duration.zero,
+          extension: p.extension(uriOrPath),
+          isCorrupted: true,
+          validationError: 'Media file is empty (0 bytes)',
+        );
+      }
     }
 
-    final int sizeBytes = await file.length();
-    if (sizeBytes <= 0) {
-      return MediaFile(
-        path: filePath,
-        fileName: p.basename(filePath),
-        sizeBytes: 0,
-        duration: Duration.zero,
-        extension: p.extension(filePath),
-        isCorrupted: true,
-        validationError: 'Media file is empty (0 bytes)',
-      );
-    }
-
-    final String fileName = p.basename(filePath);
-    final String extension = p.extension(filePath).toLowerCase();
+    final String fileName = knownFileName ?? p.basename(uriOrPath);
+    final String extension = p.extension(fileName).toLowerCase();
 
     try {
-      final session = await FFprobeKit.getMediaInformation(filePath);
+      final probeTarget = await resolveFfmpegInput(uriOrPath);
+      final session = await FFprobeKit.getMediaInformation(probeTarget);
       final mediaInfo = session.getMediaInformation();
 
       if (mediaInfo == null) {
         return MediaFile(
-          path: filePath,
+          path: uriOrPath,
+          contentUri: isContentUri ? uriOrPath : null,
           fileName: fileName,
           sizeBytes: sizeBytes,
           duration: Duration.zero,
@@ -75,6 +113,11 @@ class MediaMetadataService {
           isCorrupted: true,
           validationError: 'Unsupported or corrupted container format',
         );
+      }
+
+      if (sizeBytes <= 0) {
+        final szStr = mediaInfo.getSize();
+        sizeBytes = int.tryParse(szStr ?? '') ?? 0;
       }
 
       // Extract duration
@@ -87,20 +130,25 @@ class MediaMetadataService {
         }
       }
 
+      final containerFormat = mediaInfo.getFormat();
       final formatTags = _extractTags(mediaInfo.getTags());
 
-      // Parse streams
+      // Parse video, audio, and subtitle streams
       final streams = mediaInfo.getStreams();
       int? videoWidth;
       int? videoHeight;
       String? videoCodec;
+      double? frameRate;
+      int? videoBitrateKbps;
       final audioTracks = <AudioTrackInfo>[];
+      final subtitleTracks = <SubtitleTrackInfo>[];
       AudioMetadataTags? firstAudioTags;
 
       for (final s in streams) {
         final type = s.getType()?.toLowerCase();
+        final props = s.getAllProperties() ?? const {};
         final disposition =
-            s.getAllProperties()?['disposition'] as Map<dynamic, dynamic>? ?? {};
+            props['disposition'] as Map<dynamic, dynamic>? ?? const {};
         final isAttachedPic =
             disposition['attached_pic'] == 1 || disposition['attached_pic'] == '1';
 
@@ -108,17 +156,26 @@ class MediaMetadataService {
           videoCodec = s.getCodec();
           videoWidth = s.getWidth()?.toInt();
           videoHeight = s.getHeight()?.toInt();
+          frameRate = parseFrameRate(s.getAverageFrameRate()?.toString()) ??
+              parseFrameRate(s.getRealFrameRate()?.toString()) ??
+              parseFrameRate(props['avg_frame_rate']?.toString()) ??
+              parseFrameRate(props['r_frame_rate']?.toString());
+          final vBr = int.tryParse(props['bit_rate']?.toString() ?? '') ??
+              int.tryParse(s.getBitrate()?.toString() ?? '');
+          if (vBr != null && vBr > 0) {
+            videoBitrateKbps = (vBr / 1000).round();
+          }
         } else if (type == 'audio') {
-          final tags = s.getAllProperties()?['tags'] as Map<dynamic, dynamic>? ?? {};
+          final tags = props['tags'] as Map<dynamic, dynamic>? ?? const {};
           final language = tags['language']?.toString();
           final title = tags['title']?.toString();
-          final channelLayout = s.getAllProperties()?['channel_layout']?.toString();
+          final channelLayout = props['channel_layout']?.toString();
           final isDefault = disposition['default'] == 1 ||
               disposition['default'] == '1' ||
               audioTracks.isEmpty;
 
           int channels = 2;
-          final chProp = s.getAllProperties()?['channels'];
+          final chProp = props['channels'];
           if (chProp is num) {
             channels = chProp.toInt();
           } else if (chProp is String) {
@@ -126,7 +183,7 @@ class MediaMetadataService {
           }
 
           int sampleRate = 44100;
-          final srProp = s.getAllProperties()?['sample_rate'];
+          final srProp = props['sample_rate'];
           if (srProp is num) {
             sampleRate = srProp.toInt();
           } else if (srProp is String) {
@@ -134,7 +191,7 @@ class MediaMetadataService {
           }
 
           int bitrateKbps = 0;
-          final brProp = s.getAllProperties()?['bit_rate'];
+          final brProp = props['bit_rate'] ?? s.getBitrate();
           if (brProp is num) {
             bitrateKbps = (brProp / 1000).round();
           } else if (brProp is String) {
@@ -157,10 +214,21 @@ class MediaMetadataService {
             bitrateKbps: bitrateKbps,
             isDefault: isDefault,
           ));
+        } else if (type == 'subtitle') {
+          final tags = props['tags'] as Map<dynamic, dynamic>? ?? const {};
+          final relativeSubIndex = subtitleTracks.length;
+          subtitleTracks.add(SubtitleTrackInfo(
+            index: s.getIndex()?.toInt() ?? relativeSubIndex,
+            subtitleStreamIndex: relativeSubIndex,
+            codec: s.getCodec() ?? 'subrip',
+            language: tags['language']?.toString(),
+            title: tags['title']?.toString(),
+            isDefault: disposition['default'] == 1 || disposition['default'] == '1',
+            isForced: disposition['forced'] == 1 || disposition['forced'] == '1',
+          ));
         }
       }
 
-      // If container duration missing, try format bit_rate/size or stream duration
       if (duration == Duration.zero) {
         final formatProps = mediaInfo.getAllProperties()?['format'] as Map?;
         final formatDur = double.tryParse(formatProps?['duration']?.toString() ?? '');
@@ -169,21 +237,29 @@ class MediaMetadataService {
         }
       }
 
+      if (videoCodec != null && (videoBitrateKbps == null || videoBitrateKbps <= 0)) {
+        final totalBr = int.tryParse(mediaInfo.getBitrate() ?? '');
+        if (totalBr != null && totalBr > 0) {
+          final audioBrSum = audioTracks.fold<int>(0, (s, t) => s + t.bitrateKbps);
+          videoBitrateKbps = ((totalBr / 1000).round() - audioBrSum).clamp(0, 500000);
+        }
+      }
+
       final mergedTags = _mergeTags(formatTags, firstAudioTags);
 
       String? validationError;
-      if (audioTracks.isEmpty) {
-        validationError = 'This media file does not contain any audio tracks';
+      if (audioTracks.isEmpty && videoCodec == null) {
+        validationError = 'This media file does not contain playable video or audio streams';
       }
 
-      // Generate thumbnail in background cache only for video files
       String? thumbnailPath;
       if (videoCodec != null) {
-        thumbnailPath = await _generateThumbnail(filePath);
+        thumbnailPath = await generateThumbnail(uriOrPath);
       }
 
       return MediaFile(
-        path: filePath,
+        path: uriOrPath,
+        contentUri: isContentUri ? uriOrPath : null,
         fileName: fileName,
         sizeBytes: sizeBytes,
         duration: duration,
@@ -191,7 +267,11 @@ class MediaMetadataService {
         videoWidth: videoWidth,
         videoHeight: videoHeight,
         videoCodec: videoCodec,
+        frameRate: frameRate,
+        videoBitrateKbps: videoBitrateKbps,
+        containerFormat: containerFormat,
         audioTracks: audioTracks,
+        subtitleTracks: subtitleTracks,
         embeddedTags: mergedTags,
         thumbnailPath: thumbnailPath,
         isCorrupted: false,
@@ -199,7 +279,8 @@ class MediaMetadataService {
       );
     } catch (e) {
       return MediaFile(
-        path: filePath,
+        path: uriOrPath,
+        contentUri: isContentUri ? uriOrPath : null,
         fileName: fileName,
         sizeBytes: sizeBytes,
         duration: Duration.zero,
@@ -308,8 +389,8 @@ class MediaMetadataService {
     );
   }
 
-  /// Generates a fast single-frame thumbnail without shell quoting issues
-  Future<String?> _generateThumbnail(String videoPath) async {
+  /// Generates a cached single-frame thumbnail for filesystem path OR Android `content://` URI.
+  Future<String?> generateThumbnail(String uriOrPath) async {
     try {
       final cacheDir = await getTemporaryDirectory();
       final thumbDir = Directory(p.join(cacheDir.path, 'v2a_thumbnails'));
@@ -318,18 +399,19 @@ class MediaMetadataService {
       }
 
       final fileName =
-          '${p.basenameWithoutExtension(videoPath)}_${videoPath.hashCode.abs()}.jpg';
+          '${p.basenameWithoutExtension(uriOrPath)}_${uriOrPath.hashCode.abs()}.jpg';
       final thumbFile = File(p.join(thumbDir.path, fileName));
       if (await thumbFile.exists() && await thumbFile.length() > 0) {
         return thumbFile.path;
       }
 
+      var inputRef = await resolveFfmpegInput(uriOrPath);
       final args = [
         '-y',
         '-ss',
         '00:00:01',
         '-i',
-        videoPath,
+        inputRef,
         '-vframes',
         '1',
         '-q:v',
@@ -347,12 +429,13 @@ class MediaMetadataService {
         return thumbFile.path;
       }
 
+      inputRef = await resolveFfmpegInput(uriOrPath);
       final fallbackArgs = [
         '-y',
         '-ss',
         '00:00:00',
         '-i',
-        videoPath,
+        inputRef,
         '-vframes',
         '1',
         '-q:v',
@@ -367,6 +450,179 @@ class MediaMetadataService {
           await thumbFile.exists() &&
           await thumbFile.length() > 0) {
         return thumbFile.path;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Extracts a text-based embedded subtitle track (`0:s:N`) to a temporary `.srt` file
+  /// for offset synchronization or external rendering. Returns null if unsupported.
+  Future<String?> extractEmbeddedSubtitleToTemp({
+    required String uriOrPath,
+    required int subtitleStreamIndex,
+  }) async {
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final subDir = Directory(p.join(tempDir.path, 'v2a_subs'));
+      if (!await subDir.exists()) await subDir.create(recursive: true);
+
+      final outFile = File(
+        p.join(
+          subDir.path,
+          'sub_${uriOrPath.hashCode.abs()}_$subtitleStreamIndex.srt',
+        ),
+      );
+      if (await outFile.exists() && await outFile.length() > 0) {
+        return outFile.path;
+      }
+
+      if (!kIsWeb && !Platform.isAndroid && !Platform.isIOS) {
+        final engine = DesktopMediaEngine();
+        if (!engine.isReady) await engine.initialize();
+        final res = await Process.run(engine.ffmpegPath, [
+          '-y',
+          '-i',
+          uriOrPath,
+          '-map',
+          '0:s:$subtitleStreamIndex',
+          '-c:s',
+          'srt',
+          outFile.path,
+        ]);
+        if (res.exitCode == 0 && await outFile.exists() && await outFile.length() > 0) {
+          return outFile.path;
+        }
+        return null;
+      }
+
+      final inputRef = await resolveFfmpegInput(uriOrPath);
+      final session = await FFmpegKit.executeWithArguments([
+        '-y',
+        '-i',
+        inputRef,
+        '-map',
+        '0:s:$subtitleStreamIndex',
+        '-c:s',
+        'srt',
+        outFile.path,
+      ]);
+      final rc = await session.getReturnCode();
+      if (ReturnCode.isSuccess(rc) && await outFile.exists() && await outFile.length() > 0) {
+        return outFile.path;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Extracts embedded album artwork cover from an audio/container file into cache.
+  Future<String?> extractEmbeddedArtworkToTemp(String uriOrPath) async {
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final artDir = Directory(p.join(tempDir.path, 'v2a_artworks'));
+      if (!await artDir.exists()) await artDir.create(recursive: true);
+
+      final outFile = File(p.join(artDir.path, 'art_${uriOrPath.hashCode.abs()}.jpg'));
+      if (await outFile.exists() && await outFile.length() > 0) {
+        return outFile.path;
+      }
+
+      if (!kIsWeb && !Platform.isAndroid && !Platform.isIOS) {
+        final engine = DesktopMediaEngine();
+        if (!engine.isReady) await engine.initialize();
+        final res = await Process.run(engine.ffmpegPath, [
+          '-y',
+          '-i',
+          uriOrPath,
+          '-an',
+          '-vcodec',
+          'mjpeg',
+          '-vframes',
+          '1',
+          outFile.path,
+        ]);
+        if (res.exitCode == 0 && await outFile.exists() && await outFile.length() > 0) {
+          return outFile.path;
+        }
+        return null;
+      }
+
+      final inputRef = await resolveFfmpegInput(uriOrPath);
+      final session = await FFmpegKit.executeWithArguments([
+        '-y',
+        '-i',
+        inputRef,
+        '-an',
+        '-vcodec',
+        'mjpeg',
+        '-vframes',
+        '1',
+        outFile.path,
+      ]);
+      final rc = await session.getReturnCode();
+      if (ReturnCode.isSuccess(rc) && await outFile.exists() && await outFile.length() > 0) {
+        return outFile.path;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Extracts a selected audio stream from a video or audio container into a lightweight
+  /// temporary M4A preview file so the audio editor can preview any video or multi-track stream.
+  Future<String?> extractAudioPreviewForEditor({
+    required String uriOrPath,
+    int audioStreamIndex = 0,
+  }) async {
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final prevDir = Directory(p.join(tempDir.path, 'v2a_editor_previews'));
+      if (!await prevDir.exists()) await prevDir.create(recursive: true);
+
+      final outFile = File(
+        p.join(prevDir.path, 'prev_${uriOrPath.hashCode.abs()}_a$audioStreamIndex.m4a'),
+      );
+      if (await outFile.exists() && await outFile.length() > 0) {
+        return outFile.path;
+      }
+
+      if (!kIsWeb && !Platform.isAndroid && !Platform.isIOS) {
+        final engine = DesktopMediaEngine();
+        if (!engine.isReady) await engine.initialize();
+        final res = await Process.run(engine.ffmpegPath, [
+          '-y',
+          '-i',
+          uriOrPath,
+          '-map',
+          '0:a:$audioStreamIndex',
+          '-vn',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '128k',
+          outFile.path,
+        ]);
+        if (res.exitCode == 0 && await outFile.exists() && await outFile.length() > 0) {
+          return outFile.path;
+        }
+        return null;
+      }
+
+      final inputRef = await resolveFfmpegInput(uriOrPath);
+      final session = await FFmpegKit.executeWithArguments([
+        '-y',
+        '-i',
+        inputRef,
+        '-map',
+        '0:a:$audioStreamIndex',
+        '-vn',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '128k',
+        outFile.path,
+      ]);
+      final rc = await session.getReturnCode();
+      if (ReturnCode.isSuccess(rc) && await outFile.exists() && await outFile.length() > 0) {
+        return outFile.path;
       }
     } catch (_) {}
     return null;

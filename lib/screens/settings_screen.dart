@@ -8,6 +8,7 @@ import '../providers/app_state_provider.dart';
 import '../services/feedback_service.dart';
 import '../services/job_queue_service.dart';
 import '../services/media_metadata_service.dart';
+import '../services/media_storage_bridge.dart';
 import '../services/output_manager.dart';
 import '../services/storage_service.dart';
 import '../services/waveform_service.dart';
@@ -25,6 +26,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   DeviceStorageInfo? _deviceStorage;
   FolderStorageInfo? _folderStorage;
   String _outputDirPath = '';
+  String? _safOutputUri;
   bool _isCleaningCache = false;
 
   @override
@@ -37,12 +39,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final dir = await OutputManager().getActiveOutputDirectory();
     final deviceInfo = await StorageService().getDeviceStorageInfo(customPath: dir.path);
     final folderInfo = await StorageService().getFolderStorageInfo(dir.path);
+    final safUri = await MediaStorageBridge().getPersistedSafOutputDirectory();
     if (mounted) {
       setState(() {
         _deviceStorage = deviceInfo;
         _folderStorage = folderInfo;
         _outputDirPath = dir.path;
+        _safOutputUri = safUri;
       });
+    }
+  }
+
+  Future<void> _chooseSafOutputDirectory() async {
+    final picked = await MediaStorageBridge().pickSafOutputDirectory();
+    if (picked == null || picked.isEmpty) return;
+    if (!Platform.isAndroid) {
+      await OutputManager().setCustomOutputDirectory(picked);
+    }
+    await _loadStorageInfo();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Custom output folder configured.')),
+      );
+    }
+  }
+
+  Future<void> _resetOutputDirectory() async {
+    await MediaStorageBridge().clearSafOutputDirectory();
+    await OutputManager().resetToDefaultOutputDirectory();
+    await _loadStorageInfo();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Reset to default V2A output folder.')),
+      );
     }
   }
 
@@ -218,7 +247,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ListTile(
                   leading: const Icon(Icons.folder_outlined),
                   title: const Text('Output Folder'),
-                  subtitle: Text(_outputDirPath.isEmpty ? 'Resolving...' : _outputDirPath, style: const TextStyle(fontSize: 11)),
+                  subtitle: Text(
+                    _safOutputUri != null
+                        ? 'SAF Export Tree: $_safOutputUri'
+                        : (_outputDirPath.isEmpty ? 'Resolving...' : _outputDirPath),
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  trailing: Wrap(
+                    spacing: 4,
+                    children: [
+                      if (_safOutputUri != null)
+                        IconButton(
+                          tooltip: 'Reset to default folder',
+                          onPressed: _resetOutputDirectory,
+                          icon: const Icon(Icons.restart_alt_rounded, size: 20),
+                        ),
+                      IconButton(
+                        tooltip: 'Choose Output Folder (SAF)',
+                        onPressed: _chooseSafOutputDirectory,
+                        icon: const Icon(Icons.drive_folder_upload_outlined, size: 20),
+                      ),
+                    ],
+                  ),
+                  onTap: _chooseSafOutputDirectory,
                 ),
                 if (_deviceStorage != null && _folderStorage != null)
                   ListTile(
@@ -293,7 +344,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   context: context,
                   applicationName: AppInfo.appTitle,
                   applicationVersion: AppInfo.fullVersion,
-                  applicationLegalese: 'Maintained by ${AppInfo.developerName} • GNU GPLv3 / LGPL Components',
+                  applicationLegalese: 'Open-Source Software • GNU GPLv3 / LGPL Components',
                 );
               },
               child: const Text('View Open-Source Licenses'),

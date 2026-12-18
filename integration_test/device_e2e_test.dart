@@ -9,10 +9,12 @@ import 'package:v2a/models/app_info.dart';
 import 'package:v2a/models/audio_processing_config.dart';
 import 'package:v2a/models/conversion_config.dart';
 import 'package:v2a/models/conversion_job.dart';
+import 'package:v2a/models/media_asset.dart';
 import 'package:v2a/services/audio_player_service.dart';
 import 'package:v2a/services/conversion_engine.dart';
 import 'package:v2a/services/github_update_service.dart';
 import 'package:v2a/services/media_metadata_service.dart';
+import 'package:v2a/services/media_repository.dart';
 import 'package:v2a/services/output_manager.dart';
 import 'package:v2a/services/storage_service.dart';
 import 'package:v2a/services/waveform_service.dart';
@@ -182,7 +184,7 @@ void main() {
 
       final tagged = await engine.updateAudioMetadataLossless(
         sourcePath: playableM4aPath,
-        metadata: const AudioMetadataTags(title: 'Android Device Test', artist: 'TAMILSELVAN'),
+        metadata: const AudioMetadataTags(title: 'Android Device Test', artist: 'V2A Studio Artist'),
         outputDirectory: workDir.path,
         outputBaseName: 'e2e_tagged',
         replaceOriginal: false,
@@ -190,7 +192,7 @@ void main() {
       expect(tagged.success, isTrue, reason: tagged.errorMessage);
       final probedTags = await metaService.analyzeMediaFile(tagged.outputPath);
       expect(probedTags.embeddedTags?.title, equals('Android Device Test'));
-      expect(probedTags.embeddedTags?.artist, equals('TAMILSELVAN'));
+      expect(probedTags.embeddedTags?.artist, equals('V2A Studio Artist'));
 
       // 7. Audio player initialization & playback test on device
       final player = AudioPlayerService();
@@ -198,6 +200,44 @@ void main() {
       final playing = await player.playSingleFile(playableM4aPath);
       expect(playing, isTrue);
       await player.stop();
+
+      // 8. Centralized MediaRepository: Video vs Audio separation, dedup & DB survival
+      final repo = MediaRepository();
+      await repo.init(autoScanIfPermitted: false);
+      final videoAsset = await repo.importUriOrPath(
+        contentUri: mkvFile.path,
+        filePath: mkvFile.path,
+        displayName: 'sample_multitrack.mkv',
+        sourceLocation: MediaSourceLocation.filesystem,
+        analyzeNow: true,
+      );
+      expect(videoAsset, isNotNull);
+      expect(videoAsset!.category, equals(MediaCategory.video));
+      expect(repo.videos.any((v) => v.id == videoAsset.id), isTrue);
+      expect(repo.audios.any((a) => a.id == videoAsset.id), isFalse);
+
+      // Re-importing same file deduplicates cleanly to identical canonical ID
+      final dedupAsset = await repo.importUriOrPath(
+        contentUri: mkvFile.path,
+        filePath: mkvFile.path,
+        analyzeNow: false,
+      );
+      expect(dedupAsset?.id, equals(videoAsset.id));
+
+      // Generated extracted audio registers strictly into Audio Library
+      final audioAsset = await repo.registerGeneratedOutput(playableM4aPath);
+      expect(audioAsset, isNotNull);
+      expect(audioAsset!.category, equals(MediaCategory.audio));
+      expect(repo.audios.any((a) => a.id == audioAsset.id), isTrue);
+      expect(repo.videos.any((v) => v.id == audioAsset.id), isFalse);
+
+      // Permission bridge sanity check on Android device
+      final permStatus = await repo.refreshPermissionStatus();
+      expect(permStatus.sdkInt, greaterThanOrEqualTo(24));
+
+      // Clean up test assets from DB so user library stays clean
+      await repo.removeAsset(videoAsset.id, deletePhysicalFile: false);
+      await repo.removeAsset(audioAsset.id, deletePhysicalFile: false);
 
       // Suppress unused warning while asserting directory resolved
       expect(outDir, isNotEmpty);

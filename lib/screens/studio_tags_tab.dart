@@ -1,14 +1,18 @@
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as p;
 import '../models/conversion_config.dart';
 import '../models/conversion_job.dart';
+import '../models/media_asset.dart';
 import '../models/media_file.dart';
 import '../services/conversion_engine.dart';
 import '../services/media_metadata_service.dart';
+import '../services/media_repository.dart';
 import '../services/output_manager.dart';
+import '../widgets/permission_gate_card.dart';
 
 /// Standalone lossless metadata & artwork editor using FFmpeg stream copy.
 class StudioTagsTab extends StatefulWidget {
@@ -27,6 +31,7 @@ class StudioTagsTab extends StatefulWidget {
 
 class _StudioTagsTabState extends State<StudioTagsTab> {
   MediaFile? _selectedMedia;
+  MediaAsset? _selectedAsset;
   bool _isInspecting = false;
   bool _isSaving = false;
   bool _replaceOriginal = false;
@@ -42,13 +47,20 @@ class _StudioTagsTabState extends State<StudioTagsTab> {
   final _outputNameController = TextEditingController();
 
   int? _lastRequestId;
+  String? _lastSyncedAssetId;
+  bool _suppressRepoSync = false;
+  late final VoidCallback _repoListener;
 
   @override
   void initState() {
     super.initState();
     _lastRequestId = widget.requestId;
+    _repoListener = _onRepoChanged;
+    MediaRepository().addListener(_repoListener);
     if (widget.initialFilePath != null) {
       _loadAudioFile(widget.initialFilePath!);
+    } else if (MediaRepository().activeAsset != null) {
+      _loadMediaAsset(MediaRepository().activeAsset!);
     }
   }
 
@@ -64,6 +76,7 @@ class _StudioTagsTabState extends State<StudioTagsTab> {
 
   @override
   void dispose() {
+    MediaRepository().removeListener(_repoListener);
     _titleController.dispose();
     _artistController.dispose();
     _albumController.dispose();
@@ -74,16 +87,37 @@ class _StudioTagsTabState extends State<StudioTagsTab> {
     super.dispose();
   }
 
+  void _onRepoChanged() {
+    if (!mounted || _suppressRepoSync) return;
+    final active = MediaRepository().activeAsset;
+    if (active != null && active.id != _lastSyncedAssetId) {
+      _loadMediaAsset(active);
+    }
+  }
+
   Future<void> _pickAudioFile() async {
+    if (!kIsWeb && Platform.isAndroid) {
+      final imported = await MediaRepository().importViaSaf(allowMultiple: false);
+      if (imported.isNotEmpty) {
+        await _loadMediaAsset(imported.first);
+      }
+      return;
+    }
     final picked = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: const [
         'mp3', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'wav', 'aiff',
+        'mp4', 'mkv', 'mov', 'webm',
       ],
     );
     if (picked?.path != null) {
       await _loadAudioFile(picked!.path!);
     }
+  }
+
+  Future<void> _loadMediaAsset(MediaAsset asset) async {
+    _lastSyncedAssetId = asset.id;
+    await _loadAudioFile(asset.executableInputRef, knownAsset: asset);
   }
 
   Future<void> _pickArtwork() async {
@@ -96,42 +130,96 @@ class _StudioTagsTabState extends State<StudioTagsTab> {
     }
   }
 
-  Future<void> _loadAudioFile(String filePath) async {
+  Future<void> _loadAudioFile(String filePath, {MediaAsset? knownAsset}) async {
     setState(() {
       _isInspecting = true;
       _statusMessage = null;
       _artworkPath = null;
     });
 
-    final media = await MediaMetadataService().analyzeMediaFile(filePath);
+    final repo = MediaRepository();
+    var asset = knownAsset ??
+        await repo.importUriOrPath(
+          contentUri: filePath,
+          filePath: filePath.startsWith('content://') ? null : filePath,
+          analyzeNow: true,
+        );
+    if (asset != null && !asset.isAnalyzed) {
+      asset = await repo.analyzeAsset(asset);
+    }
+
+    final media = asset != null
+        ? asset.toMediaFile()
+        : await MediaMetadataService().analyzeMediaFile(filePath);
     if (!mounted) return;
 
+    if (asset != null) {
+      _lastSyncedAssetId = asset.id;
+      _suppressRepoSync = true;
+      try {
+        await repo.setActiveAsset(asset);
+      } finally {
+        _suppressRepoSync = false;
+      }
+    }
+
+    final displayName = asset?.displayName ?? media.fileName;
     final tags = media.embeddedTags;
-    _titleController.text = tags?.title ?? p.basenameWithoutExtension(filePath);
+    _titleController.text = tags?.title ?? p.basenameWithoutExtension(displayName);
     _artistController.text = tags?.artist ?? '';
     _albumController.text = tags?.album ?? '';
     _genreController.text = tags?.genre ?? '';
     _yearController.text = tags?.year ?? '';
     _trackController.text = tags?.trackNumber ?? '';
-    _outputNameController.text = '${p.basenameWithoutExtension(filePath)}_tagged';
+    _outputNameController.text = '${p.basenameWithoutExtension(displayName)}_tagged';
+
+    final existingArt = asset?.artworkPath ??
+        tags?.artworkPath ??
+        await MediaMetadataService().extractEmbeddedArtworkToTemp(media.path);
+    if (!mounted) return;
 
     setState(() {
       _selectedMedia = media;
+      _selectedAsset = asset;
+      _artworkPath = existingArt;
       _isInspecting = false;
     });
   }
 
-  AudioFormat _inferFormat(String path) {
-    final ext = p.extension(path).toLowerCase().replaceAll('.', '');
+  AudioFormat _inferFormat(String pathOrName) {
+    final ext = p.extension(pathOrName).toLowerCase().replaceAll('.', '');
     return AudioFormat.values.firstWhere(
       (f) => f.extension == ext,
-      orElse: () => AudioFormat.mp3,
+      orElse: () => AudioFormat.m4a,
     );
   }
 
   Future<void> _saveMetadata() async {
     final media = _selectedMedia;
     if (media == null) return;
+
+    if (_replaceOriginal) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Overwrite Original File?'),
+          content: Text(
+            'This will replace "${_selectedAsset?.displayName ?? media.fileName}" in place only after FFprobe validates the new file. Continue?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Overwrite'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
 
     setState(() {
       _isSaving = true;
@@ -171,7 +259,18 @@ class _StudioTagsTabState extends State<StudioTagsTab> {
     });
 
     if (res.success) {
-      await _loadAudioFile(res.outputPath);
+      final repo = MediaRepository();
+      if (_replaceOriginal && _selectedAsset != null) {
+        await repo.analyzeAsset(_selectedAsset!, force: true);
+        await _loadMediaAsset(_selectedAsset!);
+      } else {
+        final savedAsset = await repo.registerGeneratedOutput(res.outputPath);
+        if (savedAsset != null) {
+          await _loadMediaAsset(savedAsset);
+        } else {
+          await _loadAudioFile(res.outputPath);
+        }
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -189,11 +288,30 @@ class _StudioTagsTabState extends State<StudioTagsTab> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final media = _selectedMedia;
-    final format = media != null ? _inferFormat(media.path) : null;
+    final displayName = _selectedAsset?.displayName ?? media?.fileName ?? '';
+    final format = media != null ? _inferFormat(displayName.isNotEmpty ? displayName : media.path) : null;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
       children: [
+        ListenableBuilder(
+          listenable: MediaRepository(),
+          builder: (context, _) {
+            final repo = MediaRepository();
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: SharedAssetPickerStrip(
+                repo: repo,
+                selectedAssetId: _selectedAsset?.id,
+                onSelectAsset: (asset) async {
+                  await repo.setActiveAsset(asset);
+                  await _loadMediaAsset(asset);
+                },
+                onImportNewSaf: _isInspecting || _isSaving ? null : _pickAudioFile,
+              ),
+            );
+          },
+        ),
         Card(
           elevation: 0,
           shape: RoundedRectangleBorder(
@@ -227,7 +345,7 @@ class _StudioTagsTabState extends State<StudioTagsTab> {
                 FilledButton.tonalIcon(
                   onPressed: _isInspecting || _isSaving ? null : _pickAudioFile,
                   icon: const Icon(Icons.audio_file_rounded),
-                  label: Text(media == null ? 'Select Audio File' : 'Change File (${media.fileName})'),
+                  label: Text(media == null ? 'Select Media File (SAF)' : 'Change File ($displayName)'),
                 ),
                 if (media != null) ...[
                   const SizedBox(height: 10),

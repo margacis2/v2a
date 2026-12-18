@@ -262,7 +262,7 @@ void main() {
       sourcePath: aacM4aSource,
       metadata: const AudioMetadataTags(
         title: 'Studio Title v2',
-        artist: 'TAMILSELVAN',
+        artist: 'V2A Studio Artist',
         album: 'V2A Suite',
         genre: 'Electronic',
         year: '2026',
@@ -277,7 +277,7 @@ void main() {
 
     final taggedProbe = await metaService.analyzeMediaFile(tagRes.outputPath);
     expect(taggedProbe.embeddedTags?.title, equals('Studio Title v2'));
-    expect(taggedProbe.embeddedTags?.artist, equals('TAMILSELVAN'));
+    expect(taggedProbe.embeddedTags?.artist, equals('V2A Studio Artist'));
 
     // 2. Real waveform extraction (real amplitude check) vs corrupted file rejection
     final realWave = await waveformService.extractWaveform(mergeSourceA, targetSampleCount: 120);

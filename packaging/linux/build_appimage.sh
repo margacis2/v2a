@@ -2,7 +2,7 @@
 # Script to build AppImage for Linux
 set -euo pipefail
 
-VERSION="2.0.0"
+VERSION="2.0.1"
 DIST_DIR="dist"
 APP_DIR="build/v2a.AppDir"
 BUNDLE_DIR="build/linux/x64/release/bundle"

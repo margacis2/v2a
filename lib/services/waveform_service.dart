@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'desktop_media_engine.dart';
+import 'media_metadata_service.dart';
 
 class WaveformExtractionResult {
   final List<double> peaks;
@@ -43,30 +44,54 @@ class WaveformService {
     }
   }
 
-  Future<String> _cacheKey(String filePath, int targetSampleCount) async {
+  Future<String> _cacheKey(
+    String filePath,
+    int targetSampleCount, {
+    int? sizeHint,
+    int? modifiedMsHint,
+    int audioStreamIndex = 0,
+  }) async {
+    if (filePath.startsWith('content://')) {
+      final raw =
+          '$filePath|${sizeHint ?? 0}|${modifiedMsHint ?? 0}|a:$audioStreamIndex|$targetSampleCount';
+      return sha256.convert(utf8.encode(raw)).toString();
+    }
     final file = File(filePath);
     final stat = await file.stat();
     final raw =
-        '$filePath|${stat.size}|${stat.modified.millisecondsSinceEpoch}|$targetSampleCount';
+        '$filePath|${stat.size}|${stat.modified.millisecondsSinceEpoch}|a:$audioStreamIndex|$targetSampleCount';
     return sha256.convert(utf8.encode(raw)).toString();
   }
 
   /// Extracts genuine downsampled PCM waveform peaks using streaming I/O and disk caching.
+  /// Supports both filesystem paths and Android `content://` URIs.
   /// Never fabricates decorative pseudo-waveforms on failure.
   Future<WaveformExtractionResult> extractWaveform(
     String audioPath, {
     int targetSampleCount = 600,
+    int? sizeHint,
+    int? modifiedMsHint,
+    int audioStreamIndex = 0,
   }) async {
-    final file = File(audioPath);
-    if (!await file.exists()) {
-      return const WaveformExtractionResult(
-        peaks: [],
-        isAuthentic: false,
-        errorMessage: 'Audio file does not exist',
-      );
+    final isContentUri = audioPath.startsWith('content://');
+    if (!isContentUri) {
+      final file = File(audioPath);
+      if (!await file.exists()) {
+        return const WaveformExtractionResult(
+          peaks: [],
+          isAuthentic: false,
+          errorMessage: 'Audio file does not exist',
+        );
+      }
     }
 
-    final key = await _cacheKey(audioPath, targetSampleCount);
+    final key = await _cacheKey(
+      audioPath,
+      targetSampleCount,
+      sizeHint: sizeHint,
+      modifiedMsHint: modifiedMsHint,
+      audioStreamIndex: audioStreamIndex,
+    );
     final memHit = _memoryCache[key];
     if (memHit != null && memHit.isNotEmpty) {
       return WaveformExtractionResult(peaks: memHit, isAuthentic: true);
@@ -89,8 +114,16 @@ class WaveformService {
     // Extract fresh authentic PCM peaks
     try {
       final peaks = (!kIsWeb && !Platform.isAndroid && !Platform.isIOS)
-          ? await _extractDesktopStreaming(audioPath, targetSampleCount)
-          : await _extractMobileChunked(audioPath, targetSampleCount);
+          ? await _extractDesktopStreaming(
+              audioPath,
+              targetSampleCount,
+              audioStreamIndex: audioStreamIndex,
+            )
+          : await _extractMobileChunked(
+              audioPath,
+              targetSampleCount,
+              audioStreamIndex: audioStreamIndex,
+            );
 
       if (peaks.isEmpty) {
         return const WaveformExtractionResult(
@@ -121,8 +154,9 @@ class WaveformService {
   /// Streams raw PCM directly from FFmpeg stdout on Desktop (zero large file allocation).
   Future<List<double>> _extractDesktopStreaming(
     String audioPath,
-    int targetSampleCount,
-  ) async {
+    int targetSampleCount, {
+    int audioStreamIndex = 0,
+  }) async {
     final engine = DesktopMediaEngine();
     if (!engine.isReady) {
       await engine.initialize();
@@ -135,6 +169,7 @@ class WaveformService {
       'error',
       '-i',
       audioPath,
+      if (audioStreamIndex > 0) ...['-map', '0:a:$audioStreamIndex'],
       '-vn',
       '-ac',
       '1',
@@ -205,18 +240,21 @@ class WaveformService {
   /// Extracts waveform via FFmpegKit on Android and streams-reads the PCM file in 64KB chunks.
   Future<List<double>> _extractMobileChunked(
     String audioPath,
-    int targetSampleCount,
-  ) async {
+    int targetSampleCount, {
+    int audioStreamIndex = 0,
+  }) async {
     final cacheDir = await _getCacheDir();
     final tempPcm = File(
       p.join(cacheDir.path, 'pcm_${DateTime.now().microsecondsSinceEpoch}.raw'),
     );
 
     try {
+      final resolvedInput = await MediaMetadataService.resolveFfmpegInput(audioPath);
       final session = await FFmpegKit.executeWithArguments([
         '-y',
         '-i',
-        audioPath,
+        resolvedInput,
+        if (audioStreamIndex > 0) ...['-map', '0:a:$audioStreamIndex'],
         '-vn',
         '-ac',
         '1',

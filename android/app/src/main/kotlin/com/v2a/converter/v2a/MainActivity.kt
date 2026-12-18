@@ -1,5 +1,7 @@
 package com.v2a.converter.v2a
 
+import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.BroadcastReceiver
 import android.content.ContentValues
 import android.content.Context
@@ -7,16 +9,21 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.util.Rational
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServiceActivity
@@ -28,15 +35,29 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 
 class MainActivity : AudioServiceActivity() {
+    companion object {
+        private const val REQ_MEDIA_PERMS = 9101
+        private const val REQ_SAF_PICK_DOCS = 9102
+        private const val REQ_SAF_PICK_SUB = 9103
+        private const val REQ_SAF_PICK_TREE = 9104
+    }
+
     private val STORAGE_CHANNEL = "com.v2a.converter/storage"
     private val FG_CHANNEL = "com.v2a.converter/foreground_service"
     private val INTENT_CHANNEL = "com.v2a.converter/intent"
     private val UPDATER_CHANNEL = "com.v2a.converter/updater"
+    private val MEDIA_CHANNEL = "com.v2a.converter/media"
 
     private var fgMethodChannel: MethodChannel? = null
     private var intentMethodChannel: MethodChannel? = null
-    private val pendingSharedFiles = mutableListOf<String>()
+    private var mediaMethodChannel: MethodChannel? = null
+    private val pendingSharedMedia = mutableListOf<Map<String, Any?>>()
     private var cancelReceiverRegistered = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var pendingPermResult: MethodChannel.Result? = null
+    private var pendingSafResult: MethodChannel.Result? = null
+    private var pendingSafRequestCode: Int = 0
 
     private val cancelBroadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -54,14 +75,111 @@ class MainActivity : AudioServiceActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val newPaths = extractIncomingMedia(intent)
-        if (newPaths.isNotEmpty()) {
-            intentMethodChannel?.invokeMethod("onSharedFiles", newPaths)
+        val newItems = extractIncomingMedia(intent)
+        if (newItems.isNotEmpty()) {
+            intentMethodChannel?.invokeMethod("onSharedMedia", newItems)
         }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        mediaMethodChannel?.invokeMethod("onPipChanged", isInPictureInPictureMode)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        if (requestCode == REQ_MEDIA_PERMS) {
+            val cb = pendingPermResult
+            pendingPermResult = null
+            cb?.success(MediaStorageHelper.checkMediaPermissions(this))
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == pendingSafRequestCode &&
+            (requestCode == REQ_SAF_PICK_DOCS || requestCode == REQ_SAF_PICK_SUB || requestCode == REQ_SAF_PICK_TREE)
+        ) {
+            val cb = pendingSafResult
+            val req = pendingSafRequestCode
+            pendingSafResult = null
+            pendingSafRequestCode = 0
+
+            if (resultCode != Activity.RESULT_OK || data == null) {
+                when (req) {
+                    REQ_SAF_PICK_DOCS -> cb?.success(emptyList<Map<String, Any?>>())
+                    else -> cb?.success(null)
+                }
+                return
+            }
+
+            when (req) {
+                REQ_SAF_PICK_DOCS -> {
+                    val items = mutableListOf<Map<String, Any?>>()
+                    val clip = data.clipData
+                    if (clip != null && clip.itemCount > 0) {
+                        for (i in 0 until clip.itemCount) {
+                            clip.getItemAt(i).uri?.let { u ->
+                                tryTakePersistableRead(u)
+                                items.add(MediaStorageHelper.inspectContentUriMetadata(this, u))
+                            }
+                        }
+                    } else {
+                        data.data?.let { u ->
+                            tryTakePersistableRead(u)
+                            items.add(MediaStorageHelper.inspectContentUriMetadata(this, u))
+                        }
+                    }
+                    cb?.success(items)
+                }
+                REQ_SAF_PICK_SUB -> {
+                    val uri = data.data
+                    if (uri != null) {
+                        tryTakePersistableRead(uri)
+                        cb?.success(MediaStorageHelper.inspectContentUriMetadata(this, uri))
+                    } else {
+                        cb?.success(null)
+                    }
+                }
+                REQ_SAF_PICK_TREE -> {
+                    val uri = data.data
+                    if (uri != null) {
+                        MediaStorageHelper.persistSafTreeUri(this, uri)
+                        cb?.success(uri.toString())
+                    } else {
+                        cb?.success(null)
+                    }
+                }
+            }
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun tryTakePersistableRead(uri: Uri) {
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: Exception) {}
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        // Register Native Media3 PlayerView Factory
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "com.v2a.converter/native_video_player",
+            NativeVideoPlayerFactory(flutterEngine.dartExecutor.binaryMessenger)
+        )
 
         // 1. Storage, MediaStore & Thermal Channel
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, STORAGE_CHANNEL).setMethodCallHandler { call, result ->
@@ -130,11 +248,13 @@ class MainActivity : AudioServiceActivity() {
                         result.error("ARG_ERROR", "Missing source path", null)
                         return@setMethodCallHandler
                     }
-                    try {
-                        val exported = exportAudioToMediaStore(File(srcPath))
-                        result.success(exported)
-                    } catch (e: Exception) {
-                        result.error("EXPORT_ERROR", e.message, null)
+                    MediaStorageHelper.ioExecutor.execute {
+                        try {
+                            val exported = exportAudioToMediaStore(File(srcPath))
+                            mainHandler.post { result.success(exported) }
+                        } catch (e: Exception) {
+                            mainHandler.post { result.error("EXPORT_ERROR", e.message, null) }
+                        }
                     }
                 }
                 else -> result.notImplemented()
@@ -192,16 +312,270 @@ class MainActivity : AudioServiceActivity() {
         intentMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, INTENT_CHANNEL)
         intentMethodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
+                "getInitialSharedMedia" -> {
+                    val copy = pendingSharedMedia.toList()
+                    pendingSharedMedia.clear()
+                    result.success(copy)
+                }
                 "getInitialSharedFiles" -> {
-                    val copy = pendingSharedFiles.toList()
-                    pendingSharedFiles.clear()
+                    val copy = pendingSharedMedia.mapNotNull {
+                        (it["filePath"] as? String) ?: (it["contentUri"] as? String)
+                    }
+                    pendingSharedMedia.clear()
                     result.success(copy)
                 }
                 else -> result.notImplemented()
             }
         }
 
-        // 4. GitHub Updater & APK Verification Channel
+        // 4. Media Permissions, MediaStore, SAF, PiP & Brightness Channel
+        mediaMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MEDIA_CHANNEL)
+        mediaMethodChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "checkMediaPermissions" -> {
+                    result.success(MediaStorageHelper.checkMediaPermissions(this))
+                }
+                "requestMediaPermissions" -> {
+                    if (pendingPermResult != null) {
+                        result.success(MediaStorageHelper.checkMediaPermissions(this))
+                        return@setMethodCallHandler
+                    }
+                    val includeNotifications = call.argument<Boolean>("includeNotifications") ?: false
+                    MediaStorageHelper.markPermissionsAsked(this)
+                    pendingPermResult = result
+                    ActivityCompat.requestPermissions(
+                        this,
+                        MediaStorageHelper.getRequiredPermissionsForRequest(includeNotifications),
+                        REQ_MEDIA_PERMS
+                    )
+                }
+                "openAppSettings" -> {
+                    MediaStorageHelper.openAppPermissionSettings(this)
+                    result.success(true)
+                }
+                "queryMediaStore" -> {
+                    val category = call.argument<String>("category") ?: "all"
+                    val offset = call.argument<Int>("offset") ?: 0
+                    val limit = call.argument<Int>("limit") ?: 60
+                    val bucket = call.argument<String>("bucket")
+                    val query = call.argument<String>("query")
+                    MediaStorageHelper.ioExecutor.execute {
+                        val list = MediaStorageHelper.queryMediaStore(
+                            this, category, offset, limit, bucket, query
+                        )
+                        mainHandler.post { result.success(list) }
+                    }
+                }
+                "queryMediaFolders" -> {
+                    MediaStorageHelper.ioExecutor.execute {
+                        val list = MediaStorageHelper.queryMediaFolders(this)
+                        mainHandler.post { result.success(list) }
+                    }
+                }
+                "getOrCreateThumbnail" -> {
+                    val uri = call.argument<String>("uri") ?: ""
+                    val isVideo = call.argument<Boolean>("isVideo") ?: true
+                    val modSec = (call.argument<Number>("modifiedSec"))?.toLong() ?: 0L
+                    if (uri.isEmpty()) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    MediaStorageHelper.ioExecutor.execute {
+                        val path = MediaStorageHelper.getOrCreateThumbnail(this, uri, isVideo, modSec)
+                        mainHandler.post { result.success(path) }
+                    }
+                }
+                "checkUriAvailability" -> {
+                    val uri = call.argument<String>("uri") ?: ""
+                    if (uri.isEmpty()) {
+                        result.success("missing")
+                        return@setMethodCallHandler
+                    }
+                    MediaStorageHelper.ioExecutor.execute {
+                        val status = MediaStorageHelper.checkUriAvailability(this, uri)
+                        mainHandler.post { result.success(status) }
+                    }
+                }
+                "pickSafDocuments" -> {
+                    if (pendingSafResult != null) {
+                        result.error("BUSY", "Picker already active", null)
+                        return@setMethodCallHandler
+                    }
+                    val allowMultiple = call.argument<Boolean>("allowMultiple") ?: true
+                    val mimeFilter = call.argument<String>("mimeType") ?: "*/*"
+                    @Suppress("UNCHECKED_CAST")
+                    val extraMimes = call.argument<List<String>>("mimeTypes")
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = mimeFilter
+                        if (!extraMimes.isNullOrEmpty()) {
+                            putExtra(Intent.EXTRA_MIME_TYPES, extraMimes.toTypedArray())
+                        }
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
+                        addFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        )
+                    }
+                    pendingSafResult = result
+                    pendingSafRequestCode = REQ_SAF_PICK_DOCS
+                    startActivityForResult(intent, REQ_SAF_PICK_DOCS)
+                }
+                "pickSafSubtitle" -> {
+                    if (pendingSafResult != null) {
+                        result.error("BUSY", "Picker already active", null)
+                        return@setMethodCallHandler
+                    }
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(
+                            Intent.EXTRA_MIME_TYPES,
+                            arrayOf(
+                                "application/x-subrip",
+                                "text/vtt",
+                                "text/plain",
+                                "text/x-ssa",
+                                "application/octet-stream"
+                            )
+                        )
+                        addFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        )
+                    }
+                    pendingSafResult = result
+                    pendingSafRequestCode = REQ_SAF_PICK_SUB
+                    startActivityForResult(intent, REQ_SAF_PICK_SUB)
+                }
+                "pickSafOutputDirectory" -> {
+                    if (pendingSafResult != null) {
+                        result.error("BUSY", "Picker already active", null)
+                        return@setMethodCallHandler
+                    }
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                        addFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        )
+                    }
+                    pendingSafResult = result
+                    pendingSafRequestCode = REQ_SAF_PICK_TREE
+                    startActivityForResult(intent, REQ_SAF_PICK_TREE)
+                }
+                "getPersistedSafOutputDirectory" -> {
+                    result.success(MediaStorageHelper.getPersistedSafTreeUri(this))
+                }
+                "clearSafOutputDirectory" -> {
+                    getSharedPreferences("v2a_media_permissions", Context.MODE_PRIVATE)
+                        .edit()
+                        .remove("v2a_saf_output_tree_uri")
+                        .apply()
+                    result.success(true)
+                }
+                "writeFileToSafTree" -> {
+                    val treeUri = call.argument<String>("treeUri")
+                    val srcPath = call.argument<String>("sourcePath")
+                    val targetName = call.argument<String>("targetName")
+                    val mime = call.argument<String>("mimeType") ?: "audio/*"
+                    if (treeUri.isNullOrEmpty() || srcPath.isNullOrEmpty() || targetName.isNullOrEmpty()) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    MediaStorageHelper.ioExecutor.execute {
+                        val outUri = MediaStorageHelper.writeFileToSafTree(
+                            this, treeUri, File(srcPath), targetName, mime
+                        )
+                        mainHandler.post { result.success(outUri) }
+                    }
+                }
+                "readTextFromUri" -> {
+                    val uri = call.argument<String>("uri") ?: ""
+                    MediaStorageHelper.ioExecutor.execute {
+                        val text = MediaStorageHelper.readTextFromUri(this, uri)
+                        mainHandler.post { result.success(text) }
+                    }
+                }
+                "copyContentUriToTemp" -> {
+                    val uri = call.argument<String>("uri") ?: ""
+                    if (!uri.startsWith("content://")) {
+                        result.success(uri)
+                        return@setMethodCallHandler
+                    }
+                    MediaStorageHelper.ioExecutor.execute {
+                        val path = copyUriToCacheTemp(Uri.parse(uri))
+                        mainHandler.post { result.success(path) }
+                    }
+                }
+                "overwriteSafUriFromFile" -> {
+                    val uriStr = call.argument<String>("uri") ?: ""
+                    val srcPath = call.argument<String>("sourcePath") ?: ""
+                    if (!uriStr.startsWith("content://") || srcPath.isEmpty()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    MediaStorageHelper.ioExecutor.execute {
+                        val ok = try {
+                            val srcFile = File(srcPath)
+                            if (!srcFile.exists()) {
+                                false
+                            } else {
+                                contentResolver.openOutputStream(Uri.parse(uriStr), "wt")?.use { out ->
+                                    FileInputStream(srcFile).use { input ->
+                                        input.copyTo(out, 64 * 1024)
+                                    }
+                                }
+                                true
+                            }
+                        } catch (_: Exception) {
+                            false
+                        }
+                        mainHandler.post { result.success(ok) }
+                    }
+                }
+                "isPipSupported" -> {
+                    val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+                    result.success(supported)
+                }
+                "enterPipMode" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        try {
+                            val w = (call.argument<Number>("width")?.toInt() ?: 16).coerceAtLeast(1)
+                            val h = (call.argument<Number>("height")?.toInt() ?: 9).coerceAtLeast(1)
+                            val rawRatio = w.toDouble() / h.toDouble()
+                            val rational = when {
+                                rawRatio > 2.35 -> Rational(235, 100)
+                                rawRatio < 0.45 -> Rational(45, 100)
+                                else -> Rational(w, h)
+                            }
+                            val params = PictureInPictureParams.Builder()
+                                .setAspectRatio(rational)
+                                .build()
+                            result.success(enterPictureInPictureMode(params))
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    } else {
+                        result.success(false)
+                    }
+                }
+                "getBrightness" -> {
+                    result.success(window.attributes.screenBrightness.toDouble())
+                }
+                "setBrightness" -> {
+                    val b = call.argument<Number>("brightness")?.toFloat() ?: -1f
+                    val lp = window.attributes
+                    lp.screenBrightness = if (b < 0f) -1f else b.coerceIn(0.02f, 1.0f)
+                    window.attributes = lp
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // 5. GitHub Updater & APK Verification Channel
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATER_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
                 "getDeviceAbis" -> {
@@ -309,7 +683,7 @@ class MainActivity : AudioServiceActivity() {
         }
     }
 
-    private fun extractIncomingMedia(intent: Intent?): List<String> {
+    private fun extractIncomingMedia(intent: Intent?): List<Map<String, Any?>> {
         if (intent == null) return emptyList()
         val action = intent.action ?: return emptyList()
         val uris = mutableListOf<Uri>()
@@ -338,46 +712,56 @@ class MainActivity : AudioServiceActivity() {
             }
         }
 
-        val resolvedPaths = mutableListOf<String>()
+        val resolvedItems = mutableListOf<Map<String, Any?>>()
         for (uri in uris) {
-            val resolved = resolveUriToReadablePath(uri)
-            if (resolved != null) {
-                resolvedPaths.add(resolved)
-                if (!pendingSharedFiles.contains(resolved)) {
-                    pendingSharedFiles.add(resolved)
+            if (uri.scheme == "file" && !uri.path.isNullOrEmpty()) {
+                val f = File(uri.path!!)
+                val item = mapOf<String, Any?>(
+                    "contentUri" to uri.toString(),
+                    "filePath" to f.absolutePath,
+                    "displayName" to f.name,
+                    "sizeBytes" to if (f.exists()) f.length() else 0L
+                )
+                resolvedItems.add(item)
+                if (pendingSharedMedia.none { it["contentUri"] == item["contentUri"] }) {
+                    pendingSharedMedia.add(item)
+                }
+            } else if (uri.scheme == "content") {
+                tryTakePersistableRead(uri)
+                val info = MediaStorageHelper.inspectContentUriMetadata(this, uri)
+                // Only avoid unnecessary copy: keep primary contentUri and filePath if readable.
+                // Some non-MediaStore share providers only grant transient read permission without file path;
+                // FFmpegKit/ExoPlayer can still open content:// directly if valid.
+                resolvedItems.add(info)
+                if (pendingSharedMedia.none { it["contentUri"] == info["contentUri"] }) {
+                    pendingSharedMedia.add(info)
                 }
             }
         }
-        return resolvedPaths
+        return resolvedItems
     }
 
-    private fun resolveUriToReadablePath(uri: Uri): String? {
-        if (uri.scheme == "file") {
-            return uri.path
-        }
-        if (uri.scheme == "content") {
-            try {
-                val fileName = queryDisplayName(uri) ?: "shared_media_${System.currentTimeMillis()}"
-                val importDir = File(cacheDir, "shared_imports")
-                if (!importDir.exists()) importDir.mkdirs()
+    private fun copyUriToCacheTemp(uri: Uri): String? {
+        return try {
+            val fileName = queryDisplayName(uri) ?: "shared_media_${System.currentTimeMillis()}"
+            val importDir = File(cacheDir, "shared_imports")
+            if (!importDir.exists()) importDir.mkdirs()
 
-                val safeName = fileName.replace(RegExpSafePattern, "_")
-                val destFile = File(importDir, "${System.currentTimeMillis()}_$safeName")
-                contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(destFile).use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var read: Int
-                        while (input.read(buffer).also { read = it } != -1) {
-                            output.write(buffer, 0, read)
-                        }
+            val safeName = fileName.replace(RegExpSafePattern, "_")
+            val destFile = File(importDir, "${System.currentTimeMillis()}_$safeName")
+            contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var read: Int
+                    while (input.read(buffer).also { read = it } != -1) {
+                        output.write(buffer, 0, read)
                     }
                 }
-                if (destFile.exists() && destFile.length() > 0) {
-                    return destFile.absolutePath
-                }
-            } catch (_: Exception) {}
+            }
+            if (destFile.exists() && destFile.length() > 0) destFile.absolutePath else null
+        } catch (_: Exception) {
+            null
         }
-        return null
     }
 
     private val RegExpSafePattern = Regex("[^a-zA-Z0-9._-]")
@@ -507,6 +891,7 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         if (cancelReceiverRegistered) {
             try {
                 unregisterReceiver(cancelBroadcastReceiver)

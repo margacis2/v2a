@@ -5,11 +5,14 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/conversion_job.dart';
+import '../models/media_asset.dart';
 import 'conversion_engine.dart';
 import 'conversion_planner.dart';
 import 'database_service.dart';
 import 'desktop_media_engine.dart';
 import 'media_metadata_service.dart';
+import 'media_repository.dart';
+import 'media_storage_bridge.dart';
 import 'notification_service.dart';
 import 'output_manager.dart';
 import 'storage_service.dart';
@@ -419,13 +422,26 @@ class JobQueueService extends ChangeNotifier {
       var job = _jobs.where((j) => j.id == jobId).firstOrNull;
       if (job == null) return;
 
-      final srcFile = File(job.sourcePath);
-      if (!await srcFile.exists() || await srcFile.length() == 0) {
-        await _markFailed(
-          jobId,
-          'Source file is missing or unreadable: ${job.sourcePath}',
-        );
-        return;
+      if (job.sourcePath.startsWith('content://')) {
+        final avail = await MediaStorageBridge().checkUriAvailability(job.sourcePath);
+        if (avail != MediaAvailability.available) {
+          await _markFailed(
+            jobId,
+            avail == MediaAvailability.permissionRevoked
+                ? 'Source document access was revoked: ${job.sourceFileName}'
+                : 'Source media URI is missing or unavailable: ${job.sourceFileName}',
+          );
+          return;
+        }
+      } else {
+        final srcFile = File(job.sourcePath);
+        if (!await srcFile.exists() || await srcFile.length() == 0) {
+          await _markFailed(
+            jobId,
+            'Source file is missing or unreadable: ${job.sourcePath}',
+          );
+          return;
+        }
       }
 
       // Stage 2: INSPECTING
@@ -568,6 +584,39 @@ class JobQueueService extends ChangeNotifier {
           completedAt: DateTime.now(),
         );
         await _db.updateJob(_jobs[finalIndex]);
+        if (result.outputPath.isNotEmpty) {
+          final completedOutPath = result.outputPath;
+          final completedFormatExt = _jobs[finalIndex].format.extension;
+          if (!kIsWeb && Platform.isAndroid) {
+            unawaited(() async {
+              String? exportedUri;
+              final safTree = await MediaStorageBridge().getPersistedSafOutputDirectory();
+              if (safTree != null && safTree.isNotEmpty) {
+                exportedUri = await MediaStorageBridge().writeFileToSafTree(
+                  treeUri: safTree,
+                  sourcePath: completedOutPath,
+                  targetName: p.basename(completedOutPath),
+                  mimeType: 'audio/$completedFormatExt',
+                );
+              } else {
+                exportedUri =
+                    await OutputManager().exportToAndroidPublicMusic(completedOutPath);
+              }
+              await MediaRepository().registerGeneratedOutput(
+                completedOutPath,
+                contentUriOverride: exportedUri,
+                sourceLocation: MediaSourceLocation.converted,
+              );
+            }());
+          } else {
+            unawaited(
+              MediaRepository().registerGeneratedOutput(
+                completedOutPath,
+                sourceLocation: MediaSourceLocation.converted,
+              ),
+            );
+          }
+        }
         await _notifications.showCompletionNotification(
           notificationId: notifId,
           title: 'Conversion Complete',

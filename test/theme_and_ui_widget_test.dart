@@ -11,6 +11,7 @@ import 'package:v2a/services/audio_player_service.dart';
 import 'package:v2a/services/feedback_service.dart';
 import 'package:v2a/services/github_update_service.dart';
 import 'package:v2a/services/job_queue_service.dart';
+import 'package:v2a/services/media_repository.dart';
 import 'package:v2a/services/waveform_service.dart';
 import 'package:v2a/theme/app_theme.dart';
 import 'package:v2a/widgets/audio_processing_panel.dart';
@@ -26,6 +27,7 @@ void main() {
     final feedback = FeedbackService();
     final player = AudioPlayerService();
     final updater = GitHubUpdateService();
+    final repo = MediaRepository();
 
     return MultiProvider(
       providers: [
@@ -34,6 +36,7 @@ void main() {
         ChangeNotifierProvider<FeedbackService>.value(value: feedback),
         ChangeNotifierProvider<AudioPlayerService>.value(value: player),
         ChangeNotifierProvider<GitHubUpdateService>.value(value: updater),
+        ChangeNotifierProvider<MediaRepository>.value(value: repo),
       ],
       child: MaterialApp(
         theme: AppTheme.lightTheme,
@@ -74,7 +77,7 @@ void main() {
       expect(provider.themeMode, equals(ThemeMode.system));
     });
 
-    testWidgets('MainNavigationShell renders 4 tabs and switches without overflow on narrow phone', (tester) async {
+    testWidgets('MainNavigationShell renders 5 tabs, switches cleanly, and supports AppBar Back history without closing app', (tester) async {
       tester.view.physicalSize = const Size(360, 760);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -83,28 +86,59 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
 
       expect(find.text('Home'), findsOneWidget);
-      expect(find.text('Studio'), findsOneWidget);
-      expect(find.text('Queue'), findsOneWidget);
+      expect(find.text('Video'), findsOneWidget);
+      expect(find.text('Audio'), findsWidgets);
+      expect(find.text('Tools'), findsOneWidget);
       expect(find.text('Library'), findsOneWidget);
 
-      await tester.tap(find.text('Studio'));
+      await tester.tap(find.text('Video'));
       await tester.pump(const Duration(milliseconds: 150));
-      expect(find.text('Convert'), findsOneWidget);
+      expect(find.text('Video Studio'), findsOneWidget);
+      expect(find.text('Videos & Player'), findsOneWidget);
+
+      await tester.tap(find.text('Audio').last);
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Audio Studio'), findsOneWidget);
       expect(find.text('Editor'), findsOneWidget);
       expect(find.text('Metadata'), findsOneWidget);
 
-      await tester.tap(find.text('Queue'));
+      await tester.tap(find.text('Tools'));
       await tester.pump(const Duration(milliseconds: 150));
-      expect(find.text('Batch Queue'), findsOneWidget);
+      expect(find.text('Audio Tools'), findsOneWidget);
 
       await tester.tap(find.text('Library').last);
       await tester.pump(const Duration(milliseconds: 150));
-      expect(find.text('Audio Library'), findsOneWidget);
+      expect(find.text('Media Library'), findsOneWidget);
+
+      // AppBar back arrow steps back through tab history (Library -> Tools -> Audio)
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Audio Tools'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Audio Studio'), findsOneWidget);
+
+      // Simulate Android system Back via Navigator.maybePop at Home root:
+      // step back Video -> Home first
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Video Studio'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Home'), findsOneWidget);
+
+      // Pressing system Back on Home root prompts double-back confirmation instead of immediate close
+      final dynamic state = tester.state(find.byType(Navigator).first);
+      await state.maybePop();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Press back again to exit V2A'), findsOneWidget);
 
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('SettingsScreen and GitHubUpdateCard display TAMILSELVAN and 2.0.0 without overflow', (tester) async {
+    testWidgets('SettingsScreen and GitHubUpdateCard display 2.0.1+201, MIT License, margacis2/v2a and no removed developer attribution', (tester) async {
       tester.view.physicalSize = const Size(320, 680);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -114,9 +148,11 @@ void main() {
 
       await tester.scrollUntilVisible(find.byType(GitHubUpdateCard), 250);
       expect(find.byType(GitHubUpdateCard), findsOneWidget);
-      await tester.scrollUntilVisible(find.text('TAMILSELVAN'), 150);
-      expect(find.text('TAMILSELVAN'), findsOneWidget);
+      await tester.scrollUntilVisible(find.text('MIT License'), 150);
+      expect(find.text('MIT License'), findsOneWidget);
       expect(find.text('margacis2/v2a'), findsOneWidget);
+      expect(find.textContaining('2.0.1'), findsWidgets);
+      expect(find.textContaining('TAMILSELVAN'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 

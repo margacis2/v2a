@@ -43,7 +43,19 @@ Builds:
     build:
       - flutter build apk --release
 
+  - versionName: 2.0.1
+    versionCode: 201
+    commit: v2.0.1
+    subdir: android
+    output: app/build/outputs/apk/release/app-release.apk
+    srclibs:
+      - flutter@3.50.1
+    prebuild:
+      - flutter pub get
+    build:
+      - flutter build apk --release
+
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 2.0.0
-CurrentVersionCode: 200
+CurrentVersion: 2.0.1
+CurrentVersionCode: 201

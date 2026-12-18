@@ -60,11 +60,11 @@ jobs:
       - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: v2a-windows-2.0.0
+          name: v2a-windows-2.0.1
           path: |
-            dist/V2A-Setup-2.0.0-x64.exe
-            dist/V2A-2.0.0-x64.msi
-            dist/V2A-2.0.0-Windows-x64-Portable.zip
+            dist/V2A-Setup-2.0.1-x64.exe
+            dist/V2A-2.0.1-x64.msi
+            dist/V2A-2.0.1-Windows-x64-Portable.zip
 
   # ==========================================
   # macOS Desktop Build & Packaging
@@ -103,10 +103,10 @@ jobs:
       - name: Upload macOS Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: v2a-macos-2.0.0
+          name: v2a-macos-2.0.1
           path: |
-            dist/V2A-2.0.0-macOS.dmg
-            dist/V2A-2.0.0-macOS.pkg
+            dist/V2A-2.0.1-macOS.dmg
+            dist/V2A-2.0.1-macOS.pkg
 
   # ==========================================
   # Linux Desktop Build & Packaging
@@ -159,12 +159,12 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v2a-linux-2.0.0
+          name: v2a-linux-2.0.1
           path: |
-            dist/V2A-2.0.0-Linux-x64.deb
-            dist/V2A-2.0.0-Linux-x64.rpm
-            dist/V2A-2.0.0-x86_64.AppImage
-            dist/V2A-2.0.0-Linux-x64-Portable.tar.gz
+            dist/V2A-2.0.1-Linux-x64.deb
+            dist/V2A-2.0.1-Linux-x64.rpm
+            dist/V2A-2.0.1-x86_64.AppImage
+            dist/V2A-2.0.1-Linux-x64-Portable.tar.gz
 
   # ==========================================
   # Android APK & App Bundle Build
@@ -211,7 +211,7 @@ jobs:
       - name: Upload Android Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: v2a-android-2.0.0
+          name: v2a-android-2.0.1
           path: dist/android/*
 
   # ==========================================
@@ -231,28 +231,28 @@ jobs:
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
-          name: v2a-windows-2.0.0
+          name: v2a-windows-2.0.1
           path: release_assets/
 
       - name: Download macOS Artifacts
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
-          name: v2a-macos-2.0.0
+          name: v2a-macos-2.0.1
           path: release_assets/
 
       - name: Download Linux Artifacts
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
-          name: v2a-linux-2.0.0
+          name: v2a-linux-2.0.1
           path: release_assets/
 
       - name: Download Android Artifacts
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
-          name: v2a-android-2.0.0
+          name: v2a-android-2.0.1
           path: release_assets/
 
       - name: Generate SHA-256 Checksums
@@ -265,7 +265,7 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           files: release_assets/**/*
-          name: "V2A 2.0.0 — Audio Conversion Studio"
+          name: "V2A 2.0.1 — Audio Conversion Studio"
           body_path: RELEASE_NOTES.md
           draft: false
           prerelease: false

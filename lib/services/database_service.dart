@@ -1,8 +1,10 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../models/conversion_job.dart';
 import '../models/library_models.dart';
+import '../models/media_asset.dart';
 
 class DatabaseService {
   static final DatabaseService _instance = DatabaseService._internal();
@@ -31,9 +33,10 @@ class DatabaseService {
 
     return await openDatabase(
       path,
-      version: 3,
+      version: 4,
       onCreate: (db, version) async {
         await _createSchemaV3(db);
+        await _createMediaTablesV4(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -66,6 +69,9 @@ class DatabaseService {
             'diagnosticLog': 'TEXT',
           });
           await _createLibraryTables(db);
+        }
+        if (oldVersion < 4) {
+          await _createMediaTablesV4(db);
         }
       },
     );
@@ -170,6 +176,80 @@ class DatabaseService {
         title TEXT,
         durationMs INTEGER,
         playedAt TEXT
+      )
+    ''');
+  }
+
+  Future<void> _createMediaTablesV4(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS media_assets (
+        id TEXT PRIMARY KEY,
+        contentUri TEXT NOT NULL,
+        filePath TEXT,
+        mediaStoreId INTEGER,
+        originalFileName TEXT,
+        displayName TEXT,
+        mimeType TEXT,
+        extension TEXT,
+        category TEXT,
+        durationMs INTEGER DEFAULT 0,
+        sizeBytes INTEGER DEFAULT 0,
+        videoWidth INTEGER,
+        videoHeight INTEGER,
+        videoCodec TEXT,
+        frameRate REAL,
+        videoBitrateKbps INTEGER,
+        containerFormat TEXT,
+        audioCodec TEXT,
+        audioBitrateKbps INTEGER,
+        sampleRateHz INTEGER,
+        channelCount INTEGER,
+        channelLayout TEXT,
+        audioTracksJson TEXT,
+        subtitleTracksJson TEXT,
+        embeddedTagsJson TEXT,
+        thumbnailPath TEXT,
+        artworkPath TEXT,
+        importDate TEXT,
+        modifiedAt TEXT,
+        sourceLocation TEXT,
+        folderName TEXT,
+        relativePath TEXT,
+        availabilityStatus TEXT DEFAULT 'available',
+        isAnalyzed INTEGER DEFAULT 0,
+        analyzedSizeBytes INTEGER DEFAULT 0,
+        analyzedModifiedMs INTEGER DEFAULT 0,
+        lastPlaybackPositionMs INTEGER DEFAULT 0,
+        lastPlayedAt TEXT
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_media_category ON media_assets(category)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_media_modified ON media_assets(modifiedAt DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_media_uri ON media_assets(contentUri)',
+    );
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS shared_selection (
+        key TEXT PRIMARY KEY,
+        activeAssetId TEXT,
+        selectedAssetIdsJson TEXT,
+        updatedAt TEXT
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS external_subtitles (
+        id TEXT PRIMARY KEY,
+        assetId TEXT NOT NULL,
+        uri TEXT NOT NULL,
+        fileName TEXT NOT NULL,
+        mimeType TEXT,
+        language TEXT,
+        offsetMs INTEGER DEFAULT 0,
+        addedAt TEXT
       )
     ''');
   }
@@ -417,5 +497,209 @@ class DatabaseService {
     if (db == null) return;
     await db.delete('playback_history', where: 'filePath = ?', whereArgs: [filePath]);
     await db.delete('playlist_items', where: 'filePath = ?', whereArgs: [filePath]);
+  }
+
+  // ==================== Centralized MediaAssets & Shared State ====================
+
+  Future<void> upsertMediaAsset(MediaAsset asset) async {
+    final db = await database;
+    if (db == null) return;
+    await db.insert(
+      'media_assets',
+      asset.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> upsertMediaAssetsBatch(List<MediaAsset> assets) async {
+    if (assets.isEmpty) return;
+    final db = await database;
+    if (db == null) return;
+    final batch = db.batch();
+    for (final asset in assets) {
+      batch.insert(
+        'media_assets',
+        asset.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<List<MediaAsset>> queryMediaAssets({
+    MediaCategory? category,
+    String? folderName,
+    String? searchQuery,
+    String orderBy = 'modifiedAt DESC',
+    int? limit,
+    int? offset,
+  }) async {
+    final db = await database;
+    if (db == null) return const [];
+
+    final whereParts = <String>[];
+    final args = <Object?>[];
+
+    if (category != null) {
+      whereParts.add('category = ?');
+      args.add(category.name);
+    }
+    if (folderName != null && folderName.isNotEmpty && folderName != 'ALL') {
+      whereParts.add('folderName = ?');
+      args.add(folderName);
+    }
+    if (searchQuery != null && searchQuery.trim().isNotEmpty) {
+      final like = '%${searchQuery.trim().toLowerCase()}%';
+      whereParts.add(
+        '(LOWER(displayName) LIKE ? OR LOWER(originalFileName) LIKE ? OR LOWER(folderName) LIKE ? OR LOWER(embeddedTagsJson) LIKE ?)',
+      );
+      args.addAll([like, like, like, like]);
+    }
+
+    final rows = await db.query(
+      'media_assets',
+      where: whereParts.isEmpty ? null : whereParts.join(' AND '),
+      whereArgs: args.isEmpty ? null : args,
+      orderBy: orderBy,
+      limit: limit,
+      offset: offset,
+    );
+    return rows.map((r) => MediaAsset.fromMap(r)).toList();
+  }
+
+  Future<MediaAsset?> getMediaAssetById(String id) async {
+    final db = await database;
+    if (db == null) return null;
+    final rows = await db.query(
+      'media_assets',
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return MediaAsset.fromMap(rows.first);
+  }
+
+  Future<MediaAsset?> findMediaAssetByUriOrPath(String uriOrPath) async {
+    final db = await database;
+    if (db == null) return null;
+    final rows = await db.query(
+      'media_assets',
+      where: 'contentUri = ? OR filePath = ?',
+      whereArgs: [uriOrPath, uriOrPath],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return MediaAsset.fromMap(rows.first);
+  }
+
+  Future<void> deleteMediaAsset(String id) async {
+    final db = await database;
+    if (db == null) return;
+    await db.transaction((txn) async {
+      await txn.delete('external_subtitles', where: 'assetId = ?', whereArgs: [id]);
+      await txn.delete('media_assets', where: 'id = ?', whereArgs: [id]);
+    });
+  }
+
+  Future<void> updateMediaPlaybackPosition(String id, int positionMs) async {
+    final db = await database;
+    if (db == null) return;
+    await db.update(
+      'media_assets',
+      {
+        'lastPlaybackPositionMs': positionMs,
+        'lastPlayedAt': DateTime.now().toIso8601String(),
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<void> updateMediaAvailability(
+    String id,
+    MediaAvailability availability,
+  ) async {
+    final db = await database;
+    if (db == null) return;
+    await db.update(
+      'media_assets',
+      {'availabilityStatus': availability.name},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<void> saveSharedSelection({
+    required String? activeAssetId,
+    required List<String> selectedAssetIds,
+  }) async {
+    final db = await database;
+    if (db == null) return;
+    await db.insert(
+      'shared_selection',
+      {
+        'key': 'global',
+        'activeAssetId': activeAssetId,
+        'selectedAssetIdsJson': jsonEncode(selectedAssetIds),
+        'updatedAt': DateTime.now().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<({String? activeAssetId, List<String> selectedIds})> loadSharedSelection() async {
+    final db = await database;
+    if (db == null) return (activeAssetId: null, selectedIds: const <String>[]);
+    final rows = await db.query(
+      'shared_selection',
+      where: 'key = ?',
+      whereArgs: ['global'],
+      limit: 1,
+    );
+    if (rows.isEmpty) return (activeAssetId: null, selectedIds: const <String>[]);
+    final row = rows.first;
+    final active = row['activeAssetId'] as String?;
+    final raw = row['selectedAssetIdsJson'] as String?;
+    final ids = <String>[];
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          ids.addAll(decoded.map((e) => e.toString()));
+        }
+      } catch (_) {}
+    }
+    return (activeAssetId: active, selectedIds: ids);
+  }
+
+  Future<void> upsertExternalSubtitle(ExternalSubtitleAttachment sub) async {
+    final db = await database;
+    if (db == null) return;
+    await db.insert(
+      'external_subtitles',
+      sub.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<List<ExternalSubtitleAttachment>> getExternalSubtitlesForAsset(
+    String assetId,
+  ) async {
+    final db = await database;
+    if (db == null) return const [];
+    final rows = await db.query(
+      'external_subtitles',
+      where: 'assetId = ?',
+      whereArgs: [assetId],
+      orderBy: 'addedAt DESC',
+    );
+    return rows.map((r) => ExternalSubtitleAttachment.fromMap(r)).toList();
+  }
+
+  Future<void> deleteExternalSubtitle(String subId) async {
+    final db = await database;
+    if (db == null) return;
+    await db.delete('external_subtitles', where: 'id = ?', whereArgs: [subId]);
   }
 }

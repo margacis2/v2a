@@ -6,6 +6,7 @@ import '../models/library_models.dart';
 import '../models/media_file.dart';
 import 'database_service.dart';
 import 'media_metadata_service.dart';
+import 'media_repository.dart';
 import 'output_manager.dart';
 
 enum LibrarySortOption {
@@ -117,6 +118,33 @@ class AudioLibraryService {
           lastPlayedAt: recentlyPlayed[entity.path],
         );
       }
+    }
+
+    // 3. Merge centralized MediaRepository audio assets (device & SAF audio only; excludes videos)
+    for (final asset in MediaRepository().audios) {
+      final ref = asset.executableInputRef;
+      final canonicalPath = asset.filePath;
+      if (itemsByPath.containsKey(ref) ||
+          (canonicalPath != null && itemsByPath.containsKey(canonicalPath))) {
+        continue;
+      }
+      final extClean = asset.extension.replaceAll('.', '').toUpperCase();
+      itemsByPath[ref] = AudioLibraryItem(
+        filePath: ref,
+        fileName: asset.displayName,
+        format: extClean.isNotEmpty ? extClean : 'AUDIO',
+        codec: asset.audioCodec ?? '',
+        sizeBytes: asset.sizeBytes,
+        durationMs: asset.durationMs,
+        sampleRateHz: asset.sampleRateHz ?? 0,
+        channels: asset.channelCount ?? 0,
+        bitrateKbps: asset.audioBitrateKbps ?? 0,
+        title: asset.embeddedTags.title,
+        artist: asset.embeddedTags.artist,
+        album: asset.embeddedTags.album,
+        modifiedAt: asset.modifiedAt,
+        lastPlayedAt: asset.lastPlayedAt ?? recentlyPlayed[ref],
+      );
     }
 
     final list = itemsByPath.values.toList();
@@ -257,6 +285,7 @@ class AudioLibraryService {
 
   /// Safely renames a library file without overwriting existing files.
   Future<String?> renameFile(AudioLibraryItem item, String newBaseName) async {
+    if (item.filePath.startsWith('content://')) return null;
     final oldFile = File(item.filePath);
     if (!await oldFile.exists()) return null;
 
@@ -294,6 +323,7 @@ class AudioLibraryService {
     final jobs = await db.getAllJobs();
 
     for (final item in items) {
+      if (item.filePath.startsWith('content://')) continue;
       final file = File(item.filePath);
       if (!await file.exists()) continue;
 
@@ -333,6 +363,17 @@ class AudioLibraryService {
     int count = 0;
     final db = DatabaseService();
     for (final item in items) {
+      if (item.filePath.startsWith('content://')) {
+        final match = MediaRepository()
+            .audios
+            .where((a) => a.executableInputRef == item.filePath || a.contentUri == item.filePath)
+            .firstOrNull;
+        if (match != null) {
+          await MediaRepository().removeAsset(match.id, deletePhysicalFile: false);
+          count++;
+        }
+        continue;
+      }
       if (deleteFilesFromDisk) {
         try {
           final f = File(item.filePath);

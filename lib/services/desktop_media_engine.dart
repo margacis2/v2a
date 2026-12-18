@@ -6,10 +6,12 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/conversion_config.dart';
 import '../models/conversion_job.dart';
+import '../models/media_asset.dart';
 import '../models/media_file.dart';
 import 'conversion_engine.dart';
 import 'conversion_planner.dart';
 import 'media_engine.dart';
+import 'media_metadata_service.dart';
 import 'output_manager.dart';
 import 'waveform_service.dart';
 
@@ -291,10 +293,14 @@ class DesktopMediaEngine implements MediaEngine {
         }
       }
 
+      final containerFormat = format['format_name']?.toString();
       int? videoWidth;
       int? videoHeight;
       String? videoCodec;
+      double? frameRate;
+      int? videoBitrateKbps;
       final audioTracks = <AudioTrackInfo>[];
+      final subtitleTracks = <SubtitleTrackInfo>[];
       AudioMetadataTags? firstAudioTags;
 
       for (final s in streams) {
@@ -308,6 +314,16 @@ class DesktopMediaEngine implements MediaEngine {
           videoCodec = streamMap['codec_name']?.toString();
           videoWidth = int.tryParse(streamMap['width']?.toString() ?? '');
           videoHeight = int.tryParse(streamMap['height']?.toString() ?? '');
+          frameRate = MediaMetadataService.parseFrameRate(
+                streamMap['avg_frame_rate']?.toString(),
+              ) ??
+              MediaMetadataService.parseFrameRate(
+                streamMap['r_frame_rate']?.toString(),
+              );
+          final vBr = int.tryParse(streamMap['bit_rate']?.toString() ?? '');
+          if (vBr != null && vBr > 0) {
+            videoBitrateKbps = (vBr / 1000).round();
+          }
         } else if (codecType == 'audio') {
           final tags = streamMap['tags'] as Map<String, dynamic>? ?? {};
           final language = tags['language']?.toString();
@@ -341,6 +357,28 @@ class DesktopMediaEngine implements MediaEngine {
               isDefault: isDefault,
             ),
           );
+        } else if (codecType == 'subtitle') {
+          final tags = streamMap['tags'] as Map<String, dynamic>? ?? {};
+          final index = int.tryParse(streamMap['index']?.toString() ?? '') ?? subtitleTracks.length;
+          subtitleTracks.add(
+            SubtitleTrackInfo(
+              index: index,
+              subtitleStreamIndex: subtitleTracks.length,
+              codec: streamMap['codec_name']?.toString() ?? 'subrip',
+              language: tags['language']?.toString(),
+              title: tags['title']?.toString(),
+              isDefault: disposition['default'] == 1 || disposition['default'] == '1',
+              isForced: disposition['forced'] == 1 || disposition['forced'] == '1',
+            ),
+          );
+        }
+      }
+
+      if (videoCodec != null && (videoBitrateKbps == null || videoBitrateKbps <= 0)) {
+        final totalBr = int.tryParse(format['bit_rate']?.toString() ?? '') ?? 0;
+        if (totalBr > 0) {
+          final audioSum = audioTracks.fold<int>(0, (s, t) => s + t.bitrateKbps);
+          videoBitrateKbps = ((totalBr / 1000).round() - audioSum).clamp(0, 500000);
         }
       }
 
@@ -357,10 +395,16 @@ class DesktopMediaEngine implements MediaEngine {
         videoCodec: videoCodec,
         videoWidth: videoWidth,
         videoHeight: videoHeight,
+        frameRate: frameRate,
+        videoBitrateKbps: videoBitrateKbps,
+        containerFormat: containerFormat,
         audioTracks: audioTracks,
+        subtitleTracks: subtitleTracks,
         embeddedTags: mergedTags,
         validationError:
-            audioTracks.isEmpty ? 'This file does not contain any audio streams' : null,
+            (audioTracks.isEmpty && videoCodec == null)
+                ? 'This file does not contain any playable audio or video streams'
+                : null,
       );
     } catch (e) {
       debugPrint('[DesktopMediaEngine] Probe error: $e');
@@ -903,6 +947,7 @@ class DesktopMediaEngine implements MediaEngine {
     required AudioFormat format,
     required int startMs,
     required int endMs,
+    int audioStreamIndex = 0,
     double volumeGainDb = 0.0,
     bool normalizeLoudness = false,
     double fadeInSec = 0.0,
@@ -919,7 +964,9 @@ class DesktopMediaEngine implements MediaEngine {
     }
 
     final probed = await inspectMedia(sourcePath);
-    final srcCodec = probed.primaryAudioTrack?.codec ?? '';
+    final track = probed.trackBySelection(audioStreamIndex: audioStreamIndex) ??
+        probed.primaryAudioTrack;
+    final srcCodec = track?.codec ?? '';
 
     final job = ConversionJob(
       id: 'trim_${DateTime.now().microsecondsSinceEpoch}',
@@ -929,11 +976,11 @@ class DesktopMediaEngine implements MediaEngine {
       sourceDurationMs: probed.duration.inMilliseconds > 0
           ? probed.duration.inMilliseconds
           : endMs,
-      selectedAudioTrackIndex: probed.primaryAudioTrack?.index ?? 0,
-      audioStreamIndex: probed.primaryAudioTrack?.audioStreamIndex ?? 0,
+      selectedAudioTrackIndex: track?.index ?? 0,
+      audioStreamIndex: track?.audioStreamIndex ?? audioStreamIndex,
       selectedAudioCodec: srcCodec,
-      sourceChannels: probed.primaryAudioTrack?.channels ?? 2,
-      sourceSampleRateHz: probed.primaryAudioTrack?.sampleRate ?? 44100,
+      sourceChannels: track?.channels ?? 2,
+      sourceSampleRateHz: track?.sampleRate ?? 44100,
       format: format,
       mode: (SmartConversionPlanner.isStreamCopyCompatible(srcCodec, format) &&
               volumeGainDb == 0.0 &&

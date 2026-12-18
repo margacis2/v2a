@@ -142,7 +142,7 @@ class _GitHubUpdateCardState extends State<GitHubUpdateCard> {
               ],
             ),
             const SizedBox(height: 14),
-            _InfoRow(label: 'Developer', value: AppInfo.developerName),
+            _InfoRow(label: 'License', value: AppInfo.licenseName),
             _InfoRow(label: 'Package ID', value: AppInfo.androidApplicationId),
             _InfoRow(label: 'Repository', value: 'margacis2/v2a'),
             const SizedBox(height: 12),

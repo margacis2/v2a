@@ -5,6 +5,8 @@ import '../models/library_models.dart';
 import '../services/audio_library_service.dart';
 import '../services/audio_player_service.dart';
 import '../services/database_service.dart';
+import '../services/media_repository.dart';
+import '../services/media_storage_bridge.dart';
 import '../services/output_manager.dart';
 import '../utils/app_transitions.dart';
 import 'audio_player_screen.dart';
@@ -26,10 +28,10 @@ class LibraryScreen extends StatefulWidget {
   });
 
   @override
-  State<LibraryScreen> createState() => _LibraryScreenState();
+  State<LibraryScreen> createState() => LibraryScreenState();
 }
 
-class _LibraryScreenState extends State<LibraryScreen> {
+class LibraryScreenState extends State<LibraryScreen> {
   final AudioLibraryService _library = AudioLibraryService();
   final DatabaseService _db = DatabaseService();
   final TextEditingController _searchController = TextEditingController();
@@ -44,17 +46,46 @@ class _LibraryScreenState extends State<LibraryScreen> {
   LibrarySortOption _sortBy = LibrarySortOption.dateNewest;
   bool _multiSelect = false;
   final Set<String> _selectedPaths = {};
+  late final VoidCallback _repoListener;
 
   @override
   void initState() {
     super.initState();
+    _repoListener = () {
+      if (mounted) _refreshLibrary();
+    };
+    MediaRepository().addListener(_repoListener);
     _refreshLibrary();
   }
 
   @override
   void dispose() {
+    MediaRepository().removeListener(_repoListener);
     _searchController.dispose();
     super.dispose();
+  }
+
+  bool handleBack() {
+    if (_multiSelect) {
+      setState(() {
+        _multiSelect = false;
+        _selectedPaths.clear();
+      });
+      return true;
+    }
+    if (_searchController.text.isNotEmpty) {
+      setState(() => _searchController.clear());
+      return true;
+    }
+    if (_selectedFormat != null) {
+      setState(() => _selectedFormat = null);
+      return true;
+    }
+    if (_subMode != _LibraryTabMode.all) {
+      setState(() => _subMode = _LibraryTabMode.all);
+      return true;
+    }
+    return false;
   }
 
   Future<void> _refreshLibrary({bool probeAll = false}) async {
@@ -86,6 +117,18 @@ class _LibraryScreenState extends State<LibraryScreen> {
       formatFilter: _selectedFormat ?? 'ALL',
       sort: _sortBy,
     );
+  }
+
+  Future<void> _selectInRepo(String pathOrUri) async {
+    final repo = MediaRepository();
+    final asset = await repo.importUriOrPath(
+      contentUri: pathOrUri,
+      filePath: pathOrUri.startsWith('content://') ? null : pathOrUri,
+      analyzeNow: false,
+    );
+    if (asset != null) {
+      await repo.setActiveAsset(asset);
+    }
   }
 
   Future<void> _playItem(AudioLibraryItem item, List<AudioLibraryItem> contextList) async {
@@ -565,12 +608,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           await _showDetails(item);
                           break;
                         case 'edit':
+                          await _selectInRepo(item.filePath);
                           widget.onEditAudioInStudio?.call(item.filePath);
                           break;
                         case 'tags':
+                          await _selectInRepo(item.filePath);
                           widget.onEditTagsInStudio?.call(item.filePath);
                           break;
                         case 'convert':
+                          await _selectInRepo(item.filePath);
                           widget.onConvertInStudio?.call(item.filePath);
                           break;
                         case 'playlist':
@@ -580,9 +626,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           await _renameItem(item);
                           break;
                         case 'share':
-                          await SharePlus.instance.share(
-                            ShareParams(files: [XFile(item.filePath)]),
-                          );
+                          var sharePath = item.filePath;
+                          if (sharePath.startsWith('content://')) {
+                            final temp = await MediaStorageBridge().copyContentUriToTemp(
+                              sharePath,
+                              fileNameHint: item.fileName,
+                            );
+                            if (temp != null) sharePath = temp;
+                          }
+                          if (!sharePath.startsWith('content://')) {
+                            await SharePlus.instance.share(
+                              ShareParams(files: [XFile(sharePath)]),
+                            );
+                          }
                           break;
                         case 'delete':
                           await _library.deleteItemsBulk([item]);

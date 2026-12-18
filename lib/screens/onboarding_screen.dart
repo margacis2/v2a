@@ -1,6 +1,8 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/app_state_provider.dart';
+import '../services/media_repository.dart';
 import 'main_navigation_shell.dart';
 
 class OnboardingStep {
@@ -28,28 +30,29 @@ class OnboardingScreen extends StatefulWidget {
 class _OnboardingScreenState extends State<OnboardingScreen> {
   final PageController _pageController = PageController();
   int _currentPage = 0;
+  bool _requestingPermission = false;
 
   final List<OnboardingStep> _steps = const [
     OnboardingStep(
-      icon: Icons.video_library_rounded,
+      icon: Icons.perm_media_rounded,
       badge: 'Step 1 of 5',
-      title: 'Import Videos Easily',
+      title: 'Private In-App Media Library',
       description:
-          'Select single videos or multiple files for batch conversion. Supports MP4, MKV, MOV, WebM, AVI, FLV, 3GP, TS and more from internal storage or SD card.',
+          'Browse your device videos, audio files, folders, and external SAF documents directly inside V2A. Grant media access below whenever ready — one imported file stays shared across Convert, Edit, and Metadata.',
     ),
     OnboardingStep(
-      icon: Icons.play_circle_fill_rounded,
+      icon: Icons.video_settings_rounded,
       badge: 'Step 2 of 5',
-      title: 'Inspect & Preview Video',
+      title: 'Media3 Player & Stream Inspection',
       description:
-          'Preview the video with a full-featured built-in player. Check audio quality, seek with precision, inspect resolution, and select specific audio tracks in multi-language videos.',
+          'Inspect resolution, bitrates, audio tracks, and subtitles automatically. Watch videos with 0.25x–2.0x speed, external SRT/VTT/ASS subtitles, track switching, gestures, and Picture-in-Picture.',
     ),
     OnboardingStep(
       icon: Icons.flash_on_rounded,
       badge: 'Step 3 of 5',
-      title: 'Fastest Compatible Extraction',
+      title: 'Smart Conversion & Studio',
       description:
-          'Save immense battery and time! Mode A extracts audio streams directly without re-encoding when formats match. Switch to Mode B or Lossless FLAC when you need custom bitrates or compression.',
+          'Extract lossless streams directly without re-encoding when compatible, or encode MP3, AAC, M4A, WAV, FLAC, OGG, Opus, and AIFF with real waveform trimming, 10-band EQ, and tag editing.',
     ),
     OnboardingStep(
       icon: Icons.security_rounded,
@@ -61,11 +64,25 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     OnboardingStep(
       icon: Icons.music_note_rounded,
       badge: 'Step 5 of 5',
-      title: 'Play Converted Audio & Queue',
+      title: 'Audio Player & Persistent Queue',
       description:
-          'Play your converted files directly inside the app with background audio, lock screen controls, and playlists. Conversion queues continue reliably in the background.',
+          'Play converted tracks with seekable waveform scrubbing, queue controls, background playback, and lock-screen controls while batch conversions continue reliably.',
     ),
   ];
+
+  Future<void> _grantMediaAccess() async {
+    if (_requestingPermission) return;
+    setState(() => _requestingPermission = true);
+    try {
+      final repo = MediaRepository();
+      await repo.init(autoScanIfPermitted: false);
+      await repo.requestMediaPermissions(includeNotifications: true);
+    } finally {
+      if (mounted) {
+        setState(() => _requestingPermission = false);
+      }
+    }
+  }
 
   void _finishOnboarding() async {
     final appState = Provider.of<AppStateProvider>(context, listen: false);
@@ -86,7 +103,20 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
-    return Scaffold(
+    return PopScope(
+      canPop: _currentPage == 0 && widget.isReplay,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_currentPage > 0) {
+          _pageController.previousPage(
+            duration: const Duration(milliseconds: 280),
+            curve: Curves.easeInOut,
+          );
+        } else if (widget.isReplay) {
+          Navigator.of(context).pop();
+        }
+      },
+      child: Scaffold(
       body: SafeArea(
         child: Column(
           children: [
@@ -194,6 +224,38 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                               fontSize: 14,
                             ),
                           ),
+                          if (index == 0 && Platform.isAndroid) ...[
+                            const SizedBox(height: 18),
+                            ListenableBuilder(
+                              listenable: MediaRepository(),
+                              builder: (context, _) {
+                                final hasAccess =
+                                    MediaRepository().permissionStatus.hasAnyMediaAccess;
+                                if (hasAccess) {
+                                  return const Chip(
+                                    avatar: Icon(
+                                      Icons.check_circle_rounded,
+                                      size: 18,
+                                      color: Colors.green,
+                                    ),
+                                    label: Text('Media library access granted'),
+                                  );
+                                }
+                                return FilledButton.tonalIcon(
+                                  onPressed:
+                                      _requestingPermission ? null : _grantMediaAccess,
+                                  icon: _requestingPermission
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(strokeWidth: 2),
+                                        )
+                                      : const Icon(Icons.folder_open_rounded),
+                                  label: const Text('Grant Media Access (Optional Now)'),
+                                );
+                              },
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -264,6 +326,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

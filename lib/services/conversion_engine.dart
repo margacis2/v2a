@@ -11,6 +11,7 @@ import '../models/media_file.dart';
 import 'conversion_planner.dart';
 import 'desktop_media_engine.dart';
 import 'media_metadata_service.dart';
+import 'media_storage_bridge.dart';
 import 'output_manager.dart';
 import 'waveform_service.dart';
 
@@ -132,11 +133,13 @@ class ConversionEngine {
     required ConversionJob job,
     required String tempOutputPath,
     ConversionPlan? plan,
+    String? resolvedInputPath,
   }) =>
       _buildCommandArguments(
         job: job,
         tempOutputPath: tempOutputPath,
         plan: plan,
+        resolvedInputPath: resolvedInputPath,
       );
 
   @visibleForTesting
@@ -184,8 +187,12 @@ class ConversionEngine {
 
     // Determine effective target directory
     String effectiveDirectory = job.outputDirectory;
-    if (job.destinationMode == DestinationMode.besideOriginalFile) {
+    if (job.destinationMode == DestinationMode.besideOriginalFile &&
+        !job.sourcePath.startsWith('content://')) {
       effectiveDirectory = p.dirname(job.sourcePath);
+    }
+    if (effectiveDirectory.isEmpty || effectiveDirectory.startsWith('content://')) {
+      effectiveDirectory = (await outputManager.getActiveOutputDirectory()).path;
     }
 
     // 1. Storage & space validation
@@ -239,11 +246,13 @@ class ConversionEngine {
       extension: job.format.extension,
     );
 
-    // 5. Build argument list
+    // 5. Build argument list (resolve Android content:// SAF URI on demand)
+    final resolvedInput = await MediaMetadataService.resolveFfmpegInput(job.sourcePath);
     final List<String> args = _buildCommandArguments(
       job: job,
       tempOutputPath: tempFile.path,
       plan: plan,
+      resolvedInputPath: resolvedInput,
     );
 
     debugPrint('[ConversionEngine] Plan: ${plan.method.label} (${plan.reason})');
@@ -432,6 +441,7 @@ class ConversionEngine {
     required ConversionJob job,
     required String tempOutputPath,
     ConversionPlan? plan,
+    String? resolvedInputPath,
   }) {
     final effectivePlan = plan ?? SmartConversionPlanner.plan(job);
     final List<String> args = ['-y'];
@@ -447,7 +457,7 @@ class ConversionEngine {
       args.addAll(['-t', durationSec.toStringAsFixed(3)]);
     }
 
-    args.addAll(['-i', job.sourcePath]);
+    args.addAll(['-i', resolvedInputPath ?? job.sourcePath]);
 
     // Optional artwork input
     final hasArtwork = job.metadata.artworkPath != null &&
@@ -597,6 +607,7 @@ class ConversionEngine {
     required AudioMetadataTags metadata,
     String? outputDirectory,
     String? outputBaseName,
+    String? sourceFileNameHint,
     bool replaceOriginal = false,
   }) async {
     if (!kIsWeb && !Platform.isAndroid && !Platform.isIOS) {
@@ -609,20 +620,36 @@ class ConversionEngine {
       );
     }
 
-    final srcFile = File(sourcePath);
-    if (!await srcFile.exists()) {
-      return ConversionResult(
-        success: false,
-        outputPath: '',
-        errorMessage: 'Source audio file does not exist',
-      );
+    final isContentUri = sourcePath.startsWith('content://');
+    int srcSize = 0;
+    if (!isContentUri) {
+      final srcFile = File(sourcePath);
+      if (!await srcFile.exists()) {
+        return ConversionResult(
+          success: false,
+          outputPath: '',
+          errorMessage: 'Source audio file does not exist',
+        );
+      }
+      srcSize = await srcFile.length();
     }
 
-    final ext = p.extension(sourcePath).replaceAll('.', '').toLowerCase();
-    final format = AudioFormat.fromExtension(ext);
-    final dirPath = outputDirectory ?? p.dirname(sourcePath);
+    final nameHint = sourceFileNameHint ?? p.basename(sourcePath);
+    var ext = p.extension(nameHint).replaceAll('.', '').toLowerCase();
+    if (ext.isEmpty && isContentUri) {
+      final probed = await MediaMetadataService().analyzeMediaFile(sourcePath, knownFileName: nameHint);
+      ext = probed.extension.replaceAll('.', '').toLowerCase();
+      srcSize = probed.sizeBytes;
+    }
+    final format = AudioFormat.fromExtension(ext.isEmpty ? 'mp3' : ext);
+    final resolvedOutDir = (outputDirectory != null && outputDirectory.isNotEmpty)
+        ? outputDirectory
+        : (isContentUri
+            ? (await OutputManager().getActiveOutputDirectory()).path
+            : p.dirname(sourcePath));
+    final dirPath = resolvedOutDir;
     final baseName =
-        outputBaseName ?? '${p.basenameWithoutExtension(sourcePath)}_tagged';
+        outputBaseName ?? '${p.basenameWithoutExtension(nameHint)}_tagged';
     final outputManager = OutputManager();
 
     final tempFile = await outputManager.createTemporaryProcessingFile(
@@ -633,8 +660,8 @@ class ConversionEngine {
     final dummyJob = ConversionJob(
       id: 'tag_${DateTime.now().microsecondsSinceEpoch}',
       sourcePath: sourcePath,
-      sourceFileName: p.basename(sourcePath),
-      sourceSizeBytes: await srcFile.length(),
+      sourceFileName: nameHint,
+      sourceSizeBytes: srcSize,
       sourceDurationMs: 0,
       format: format,
       mode: ConversionMode.fastestCompatible,
@@ -648,7 +675,8 @@ class ConversionEngine {
         File(metadata.artworkPath!).existsSync() &&
         format.supportsArtwork;
 
-    final args = <String>['-y', '-i', sourcePath];
+    final resolvedInput = await MediaMetadataService.resolveFfmpegInput(sourcePath);
+    final args = <String>['-y', '-i', resolvedInput];
     if (hasArtwork) {
       args.addAll(['-i', metadata.artworkPath!]);
     }
@@ -688,6 +716,29 @@ class ConversionEngine {
     }
 
     if (replaceOriginal) {
+      if (isContentUri) {
+        final ok = await MediaStorageBridge().overwriteSafUriFromFile(
+          uri: sourcePath,
+          sourcePath: tempFile.path,
+        );
+        final outLen = await tempFile.length();
+        try {
+          if (await tempFile.exists()) await tempFile.delete();
+        } catch (_) {}
+        if (!ok) {
+          return ConversionResult(
+            success: false,
+            outputPath: '',
+            errorMessage: 'Original URI is read-only. Uncheck "Replace original" to save a tagged copy.',
+          );
+        }
+        return ConversionResult(
+          success: true,
+          outputPath: sourcePath,
+          outputSizeBytes: outLen,
+          processingMethod: 'Lossless Tag Update (SAF)',
+        );
+      }
       final saved = await tempFile.rename(sourcePath);
       return ConversionResult(
         success: true,
@@ -724,6 +775,7 @@ class ConversionEngine {
     required AudioFormat format,
     required int startMs,
     required int endMs,
+    int audioStreamIndex = 0,
     double volumeGainDb = 0.0,
     bool normalizeLoudness = false,
     double fadeInSec = 0.0,
@@ -738,6 +790,7 @@ class ConversionEngine {
         format: format,
         startMs: startMs,
         endMs: endMs,
+        audioStreamIndex: audioStreamIndex,
         volumeGainDb: volumeGainDb,
         normalizeLoudness: normalizeLoudness,
         fadeInSec: fadeInSec,
@@ -746,31 +799,39 @@ class ConversionEngine {
       );
     }
 
-    final srcFile = File(sourcePath);
-    if (!await srcFile.exists()) {
-      return ConversionResult(
-        success: false,
-        outputPath: '',
-        errorMessage: 'Source audio file not found',
-      );
+    final isContentUri = sourcePath.startsWith('content://');
+    int srcSize = 0;
+    if (!isContentUri) {
+      final srcFile = File(sourcePath);
+      if (!await srcFile.exists()) {
+        return ConversionResult(
+          success: false,
+          outputPath: '',
+          errorMessage: 'Source audio file not found',
+        );
+      }
+      srcSize = await srcFile.length();
     }
 
     final probed = await MediaMetadataService().analyzeMediaFile(sourcePath);
-    final srcCodec = probed.primaryAudioTrack?.codec ?? '';
+    if (srcSize <= 0) srcSize = probed.sizeBytes;
+    final track = probed.trackBySelection(audioStreamIndex: audioStreamIndex) ??
+        probed.primaryAudioTrack;
+    final srcCodec = track?.codec ?? '';
 
     final job = ConversionJob(
       id: 'trim_${DateTime.now().microsecondsSinceEpoch}',
       sourcePath: sourcePath,
-      sourceFileName: p.basename(sourcePath),
-      sourceSizeBytes: await srcFile.length(),
+      sourceFileName: probed.fileName.isNotEmpty ? probed.fileName : p.basename(sourcePath),
+      sourceSizeBytes: srcSize,
       sourceDurationMs: probed.duration.inMilliseconds > 0
           ? probed.duration.inMilliseconds
           : endMs,
-      selectedAudioTrackIndex: probed.primaryAudioTrack?.index ?? 0,
-      audioStreamIndex: probed.primaryAudioTrack?.audioStreamIndex ?? 0,
+      selectedAudioTrackIndex: track?.index ?? 0,
+      audioStreamIndex: track?.audioStreamIndex ?? audioStreamIndex,
       selectedAudioCodec: srcCodec,
-      sourceChannels: probed.primaryAudioTrack?.channels ?? 2,
-      sourceSampleRateHz: probed.primaryAudioTrack?.sampleRate ?? 44100,
+      sourceChannels: track?.channels ?? 2,
+      sourceSampleRateHz: track?.sampleRate ?? 44100,
       format: format,
       mode: (isStreamCopyCompatible(srcCodec, format) &&
               volumeGainDb == 0.0 &&
@@ -860,7 +921,8 @@ class ConversionEngine {
     final args = <String>['-y'];
     final filterInputs = StringBuffer();
     for (int i = 0; i < segmentPaths.length; i++) {
-      args.addAll(['-i', segmentPaths[i]]);
+      final resolvedSeg = await MediaMetadataService.resolveFfmpegInput(segmentPaths[i]);
+      args.addAll(['-i', resolvedSeg]);
       filterInputs.write('[$i:a:0]');
     }
     filterInputs.write('concat=n=${segmentPaths.length}:v=0:a=1[outa]');

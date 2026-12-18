@@ -73,7 +73,7 @@ class _DesktopAboutScreenState extends State<DesktopAboutScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Version ${AppInfo.fullVersion} Desktop • Maintained by ${AppInfo.developerName}',
+                    'Version ${AppInfo.fullVersion} Desktop • ${AppInfo.edition}',
                     style: const TextStyle(fontSize: 13, color: Colors.grey, fontWeight: FontWeight.w500),
                   ),
                   const SizedBox(height: 10),

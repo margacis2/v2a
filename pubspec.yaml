@@ -2,7 +2,7 @@ name: v2a
 description: "V2A — Privacy-focused Video-to-Audio Conversion and Audio Editing Studio."
 publish_to: 'none'
 
-version: 2.0.0+200
+version: 2.0.1+201
 
 environment:
   sdk: ^3.12.2

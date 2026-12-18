@@ -64,26 +64,28 @@ class OutputManager {
   }
 
   /// Returns the default output directory.
-  /// On Android, prefers public Music/V2A or Download/V2A if writable; otherwise app external Music/V2A
-  /// (and exports copies to public MediaStore Music/V2A when direct access is restricted by Scoped Storage).
+  /// On Android, resolves dynamic app-scoped external storage (never relies on hardcoded
+  /// `/storage/emulated/0/...` paths) and pairs with MediaStore/SAF public export.
   Future<Directory> getDefaultOutputDirectory() async {
     if (!kIsWeb && Platform.isAndroid) {
-      final publicMusicV2A = Directory('/storage/emulated/0/Music/V2A');
-      if (await _isWritable(publicMusicV2A)) {
-        return publicMusicV2A;
-      }
-
-      final publicDownloadV2A = Directory('/storage/emulated/0/Download/V2A');
-      if (await _isWritable(publicDownloadV2A)) {
-        return publicDownloadV2A;
-      }
-
       try {
-        final extDirs = await getExternalStorageDirectories(type: StorageDirectory.music);
-        if (extDirs != null && extDirs.isNotEmpty) {
-          final fallbackDir = Directory(p.join(extDirs.first.path, 'V2A'));
-          if (await _isWritable(fallbackDir)) {
-            return fallbackDir;
+        final musicDirs =
+            await getExternalStorageDirectories(type: StorageDirectory.music);
+        if (musicDirs != null) {
+          for (final base in musicDirs) {
+            final dir = Directory(p.join(base.path, 'V2A'));
+            if (await _isWritable(dir)) {
+              return dir;
+            }
+          }
+        }
+        final extDirs = await getExternalStorageDirectories();
+        if (extDirs != null) {
+          for (final base in extDirs) {
+            final dir = Directory(p.join(base.path, 'V2A'));
+            if (await _isWritable(dir)) {
+              return dir;
+            }
           }
         }
         final extDir = await getExternalStorageDirectory();

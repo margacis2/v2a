@@ -16,6 +16,7 @@ class AudioEditorExportService {
     required String baseName,
     required AudioFormat format,
     required AudioRegion region,
+    int audioStreamIndex = 0,
     double volumeGainDb = 0.0,
     bool normalizeLoudness = false,
     void Function(double progress)? onProgress,
@@ -27,6 +28,7 @@ class AudioEditorExportService {
       format: format,
       startMs: region.startMs,
       endMs: region.endMs,
+      audioStreamIndex: audioStreamIndex,
       volumeGainDb: volumeGainDb,
       normalizeLoudness: normalizeLoudness,
       fadeInSec: region.fadeInSec,
@@ -42,6 +44,7 @@ class AudioEditorExportService {
     required String baseName,
     required AudioFormat format,
     required List<AudioRegion> regions,
+    int audioStreamIndex = 0,
     double volumeGainDb = 0.0,
     bool normalizeLoudness = false,
     void Function(int currentIndex, int total, double progress)? onProgress,
@@ -56,6 +59,7 @@ class AudioEditorExportService {
         baseName: partName,
         format: format,
         region: region,
+        audioStreamIndex: audioStreamIndex,
         volumeGainDb: volumeGainDb,
         normalizeLoudness: normalizeLoudness,
         onProgress: (p) => onProgress?.call(i, regions.length, p),
@@ -72,6 +76,7 @@ class AudioEditorExportService {
     required String baseName,
     required AudioFormat format,
     required List<AudioRegion> regions,
+    int audioStreamIndex = 0,
     int bitrateKbps = 192,
     void Function(double progress)? onProgress,
   }) async {
@@ -90,6 +95,7 @@ class AudioEditorExportService {
         baseName: baseName,
         format: format,
         region: regions.first,
+        audioStreamIndex: audioStreamIndex,
         onProgress: onProgress,
       );
     }
@@ -108,6 +114,7 @@ class AudioEditorExportService {
           format: AudioFormat.wav,
           startMs: region.startMs,
           endMs: region.endMs,
+          audioStreamIndex: audioStreamIndex,
           fadeInSec: region.fadeInSec,
           fadeOutSec: region.fadeOutSec,
           onProgress: (prog) {

@@ -57,3 +57,6 @@ local.properties
 /release/
 /dist/
 *.tmp_*
+/android/build/
+.agents/
+skills-lock.json

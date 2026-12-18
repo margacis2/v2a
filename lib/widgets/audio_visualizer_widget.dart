@@ -10,6 +10,7 @@ class AudioVisualizerWidget extends StatelessWidget {
   final Color? color;
   final int barCount;
   final bool isLoading;
+  final double height;
 
   const AudioVisualizerWidget({
     super.key,
@@ -19,6 +20,7 @@ class AudioVisualizerWidget extends StatelessWidget {
     this.color,
     this.barCount = 36,
     this.isLoading = false,
+    this.height = 76.0,
   });
 
   List<double> _resamplePeaks() {
@@ -49,7 +51,7 @@ class AudioVisualizerWidget extends StatelessWidget {
     final clampedProgress = progress.clamp(0.0, 1.0);
 
     return SizedBox(
-      height: 76,
+      height: height,
       child: isLoading
           ? Center(
               child: SizedBox(
@@ -59,7 +61,7 @@ class AudioVisualizerWidget extends StatelessWidget {
               ),
             )
           : CustomPaint(
-              size: const Size(double.infinity, 76),
+              size: Size(double.infinity, height),
               painter: _RealWaveformBarsPainter(
                 peaks: resampled,
                 progress: clampedProgress,

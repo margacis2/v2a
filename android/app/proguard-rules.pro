@@ -23,9 +23,12 @@
 -keep class com.tekartik.sqflite.** { *; }
 -dontwarn com.tekartik.sqflite.**
 
-# VideoPlayer
+# VideoPlayer & Media3
 -keep class io.flutter.plugins.videoplayer.** { *; }
 -dontwarn io.flutter.plugins.videoplayer.**
+-keep class androidx.media3.ui.** { *; }
+-keep class androidx.media3.exoplayer.** { *; }
+-dontwarn androidx.media3.**
 
 # App native classes & FileProvider
 -keep class com.v2a.converter.v2a.** { *; }

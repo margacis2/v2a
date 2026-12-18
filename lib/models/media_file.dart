@@ -1,4 +1,5 @@
 import 'conversion_job.dart';
+import 'media_asset.dart';
 
 class AudioTrackInfo {
   final int index; // Container stream index
@@ -94,6 +95,7 @@ class AudioTrackInfo {
 
 class MediaFile {
   final String path;
+  final String? contentUri;
   final String fileName;
   final int sizeBytes;
   final Duration duration;
@@ -101,7 +103,11 @@ class MediaFile {
   final int? videoWidth;
   final int? videoHeight;
   final String? videoCodec;
+  final double? frameRate;
+  final int? videoBitrateKbps;
+  final String? containerFormat;
   final List<AudioTrackInfo> audioTracks;
+  final List<SubtitleTrackInfo> subtitleTracks;
   final AudioMetadataTags? embeddedTags;
   final String? thumbnailPath;
   final bool isCorrupted;
@@ -109,6 +115,7 @@ class MediaFile {
 
   MediaFile({
     required this.path,
+    this.contentUri,
     required this.fileName,
     required this.sizeBytes,
     required this.duration,
@@ -116,16 +123,24 @@ class MediaFile {
     this.videoWidth,
     this.videoHeight,
     this.videoCodec,
+    this.frameRate,
+    this.videoBitrateKbps,
+    this.containerFormat,
     this.audioTracks = const [],
+    this.subtitleTracks = const [],
     this.embeddedTags,
     this.thumbnailPath,
     this.isCorrupted = false,
     this.validationError,
   });
 
+  String get preferredUriOrPath =>
+      (contentUri != null && contentUri!.isNotEmpty) ? contentUri! : path;
+
   bool get hasAudio => audioTracks.isNotEmpty;
   bool get hasVideo => videoCodec != null && videoCodec!.isNotEmpty;
   bool get hasMultipleAudioTracks => audioTracks.length > 1;
+  bool get hasSubtitles => subtitleTracks.isNotEmpty;
 
   AudioTrackInfo? get primaryAudioTrack =>
       audioTracks.isNotEmpty ? audioTracks.first : null;
@@ -169,21 +184,27 @@ class MediaFile {
   }
 
   String get resolutionString {
-    if (videoWidth != null && videoHeight != null) {
+    if (videoWidth != null && videoHeight != null && videoWidth! > 0 && videoHeight! > 0) {
       return '${videoWidth}x$videoHeight';
     }
     return '';
   }
 
   MediaFile copyWith({
+    String? contentUri,
+    double? frameRate,
+    int? videoBitrateKbps,
+    String? containerFormat,
     String? thumbnailPath,
     List<AudioTrackInfo>? audioTracks,
+    List<SubtitleTrackInfo>? subtitleTracks,
     AudioMetadataTags? embeddedTags,
     bool? isCorrupted,
     String? validationError,
   }) {
     return MediaFile(
       path: path,
+      contentUri: contentUri ?? this.contentUri,
       fileName: fileName,
       sizeBytes: sizeBytes,
       duration: duration,
@@ -191,7 +212,11 @@ class MediaFile {
       videoWidth: videoWidth,
       videoHeight: videoHeight,
       videoCodec: videoCodec,
+      frameRate: frameRate ?? this.frameRate,
+      videoBitrateKbps: videoBitrateKbps ?? this.videoBitrateKbps,
+      containerFormat: containerFormat ?? this.containerFormat,
       audioTracks: audioTracks ?? this.audioTracks,
+      subtitleTracks: subtitleTracks ?? this.subtitleTracks,
       embeddedTags: embeddedTags ?? this.embeddedTags,
       thumbnailPath: thumbnailPath ?? this.thumbnailPath,
       isCorrupted: isCorrupted ?? this.isCorrupted,

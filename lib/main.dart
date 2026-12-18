@@ -11,6 +11,7 @@ import 'services/audio_player_service.dart';
 import 'services/feedback_service.dart';
 import 'services/github_update_service.dart';
 import 'services/job_queue_service.dart';
+import 'services/media_repository.dart';
 import 'theme/app_theme.dart';
 
 void main() async {
@@ -50,6 +51,7 @@ void main() async {
   final feedbackService = FeedbackService();
   final audioPlayerService = AudioPlayerService();
   final githubUpdateService = GitHubUpdateService();
+  final mediaRepository = MediaRepository();
 
   runApp(
     MultiProvider(
@@ -59,6 +61,7 @@ void main() async {
         ChangeNotifierProvider<FeedbackService>.value(value: feedbackService),
         ChangeNotifierProvider<AudioPlayerService>.value(value: audioPlayerService),
         ChangeNotifierProvider<GitHubUpdateService>.value(value: githubUpdateService),
+        ChangeNotifierProvider<MediaRepository>.value(value: mediaRepository),
       ],
       child: const V2AApp(),
     ),

@@ -87,10 +87,14 @@ class ResultScreen extends StatelessWidget {
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
           onPressed: () {
-            Navigator.of(context).pushAndRemoveUntil(
-              MaterialPageRoute(builder: (_) => const MainNavigationShell()),
-              (route) => false,
-            );
+            if (Navigator.of(context).canPop()) {
+              Navigator.of(context).pop();
+            } else {
+              Navigator.of(context).pushAndRemoveUntil(
+                MaterialPageRoute(builder: (_) => const MainNavigationShell()),
+                (route) => false,
+              );
+            }
           },
         ),
       ),
@@ -243,13 +247,10 @@ class ResultScreen extends StatelessWidget {
 
             OutlinedButton.icon(
               onPressed: () {
-                Navigator.of(context).pushAndRemoveUntil(
-                  MaterialPageRoute(builder: (_) => const MainNavigationShell()),
-                  (route) => false,
-                );
+                Navigator.of(context).popUntil((route) => route.isFirst);
               },
               icon: const Icon(Icons.home_rounded),
-              label: const Text('Return to Home'),
+              label: const Text('Done & Return'),
             ),
             const SizedBox(height: 24),
           ],

@@ -1,16 +1,21 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as p;
 import '../models/conversion_config.dart';
+import '../models/media_asset.dart';
 import '../models/media_file.dart';
 import '../services/audio_editor_controller.dart';
 import '../services/audio_editor_export_service.dart';
 import '../services/media_metadata_service.dart';
+import '../services/media_repository.dart';
 import '../services/output_manager.dart';
 import '../services/waveform_service.dart';
+import '../widgets/permission_gate_card.dart';
 import '../widgets/waveform_editor_widget.dart';
 
 /// Advanced audio editing workspace: real waveform, zoom, ms selection,
@@ -36,6 +41,7 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
   final AudioPlayer _previewPlayer = AudioPlayer();
 
   MediaFile? _sourceMedia;
+  MediaAsset? _sourceAsset;
   WaveformExtractionResult? _waveform;
   bool _isLoadingMedia = false;
   bool _isLoadingWaveform = false;
@@ -45,9 +51,13 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
 
   AudioFormat _exportFormat = AudioFormat.m4a;
   int _exportBitrate = 192;
+  int _selectedTrackOrdinal = 0;
   int _playheadMs = 0;
   bool _isPlaying = false;
   int? _lastRequestId;
+  String? _lastSyncedAssetId;
+  bool _suppressRepoSync = false;
+  late final VoidCallback _repoListener;
 
   final _startController = TextEditingController();
   final _endController = TextEditingController();
@@ -61,6 +71,8 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
     super.initState();
     _lastRequestId = widget.requestId;
     _editor.addListener(_onEditorChanged);
+    _repoListener = _onRepoChanged;
+    MediaRepository().addListener(_repoListener);
 
     _posSub = _previewPlayer.positionStream.listen((pos) {
       if (!mounted) return;
@@ -79,6 +91,8 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
 
     if (widget.initialFilePath != null) {
       _loadSource(widget.initialFilePath!);
+    } else if (MediaRepository().activeAsset != null) {
+      _loadAsset(MediaRepository().activeAsset!);
     }
   }
 
@@ -94,6 +108,7 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
 
   @override
   void dispose() {
+    MediaRepository().removeListener(_repoListener);
     _editor.removeListener(_onEditorChanged);
     _editor.dispose();
     _posSub?.cancel();
@@ -117,7 +132,22 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
     setState(() {});
   }
 
+  void _onRepoChanged() {
+    if (!mounted || _suppressRepoSync) return;
+    final active = MediaRepository().activeAsset;
+    if (active != null && active.id != _lastSyncedAssetId) {
+      _loadAsset(active);
+    }
+  }
+
   Future<void> _pickMediaSource() async {
+    if (!kIsWeb && Platform.isAndroid) {
+      final imported = await MediaRepository().importViaSaf(allowMultiple: false);
+      if (imported.isNotEmpty) {
+        await _loadAsset(imported.first);
+      }
+      return;
+    }
     final picked = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: const [
@@ -130,40 +160,121 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
     }
   }
 
-  Future<void> _loadSource(String path) async {
+  Future<void> _loadAsset(MediaAsset asset) async {
+    _lastSyncedAssetId = asset.id;
+    await _loadSource(asset.executableInputRef, knownAsset: asset);
+  }
+
+  Future<void> _loadSource(String path, {MediaAsset? knownAsset}) async {
     await _previewPlayer.stop();
     setState(() {
       _isLoadingMedia = true;
       _isLoadingWaveform = true;
       _statusText = null;
       _waveform = null;
+      _selectedTrackOrdinal = 0;
     });
 
-    final media = await MediaMetadataService().analyzeMediaFile(path);
+    final repo = MediaRepository();
+    var asset = knownAsset ??
+        await repo.importUriOrPath(
+          contentUri: path,
+          filePath: path.startsWith('content://') ? null : path,
+          analyzeNow: true,
+        );
+    if (asset != null && !asset.isAnalyzed) {
+      asset = await repo.analyzeAsset(asset);
+    }
+
+    final media = asset != null
+        ? asset.toMediaFile()
+        : await MediaMetadataService().analyzeMediaFile(path);
     if (!mounted) return;
+
+    if (asset != null) {
+      _lastSyncedAssetId = asset.id;
+      _suppressRepoSync = true;
+      try {
+        await repo.setActiveAsset(asset);
+      } finally {
+        _suppressRepoSync = false;
+      }
+    }
 
     final durMs = media.duration.inMilliseconds;
     _editor.initialize(durMs > 0 ? durMs : 1000);
-    _exportNameController.text = '${p.basenameWithoutExtension(path)}_edit';
+    _exportNameController.text =
+        '${p.basenameWithoutExtension(asset?.displayName ?? media.fileName)}_edit';
 
-    try {
-      await _previewPlayer.setFilePath(path);
-    } catch (_) {
-      // Video-only containers may require audio extraction before audio_player preview
-    }
+    await _preparePreviewAudio(media.path, hasVideo: media.hasVideo, trackCount: media.audioTracks.length);
 
+    if (!mounted) return;
     setState(() {
       _sourceMedia = media;
+      _sourceAsset = asset;
       _isLoadingMedia = false;
       _playheadMs = 0;
     });
 
-    await _decodeWaveform(path);
+    await _decodeWaveform(
+      media.path,
+      sizeHint: media.sizeBytes,
+      modifiedMsHint: asset?.modifiedAt.millisecondsSinceEpoch,
+      audioStreamIndex: _selectedTrackOrdinal,
+    );
   }
 
-  Future<void> _decodeWaveform(String path) async {
+  Future<void> _preparePreviewAudio(
+    String path, {
+    required bool hasVideo,
+    required int trackCount,
+  }) async {
+    try {
+      await _previewPlayer.stop();
+      // For multi-track videos or non-audio containers, extract selected audio stream to M4A preview
+      if (hasVideo && trackCount > 0) {
+        final extracted = await MediaMetadataService().extractAudioPreviewForEditor(
+          uriOrPath: path,
+          audioStreamIndex: _selectedTrackOrdinal,
+        );
+        if (extracted != null) {
+          await _previewPlayer.setFilePath(extracted);
+          return;
+        }
+      }
+      if (path.startsWith('content://')) {
+        await _previewPlayer.setAudioSource(AudioSource.uri(Uri.parse(path)));
+      } else {
+        await _previewPlayer.setFilePath(path);
+      }
+    } catch (_) {
+      // Fallback extraction for unusual containers
+      final extracted = await MediaMetadataService().extractAudioPreviewForEditor(
+        uriOrPath: path,
+        audioStreamIndex: _selectedTrackOrdinal,
+      );
+      if (extracted != null) {
+        try {
+          await _previewPlayer.setFilePath(extracted);
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<void> _decodeWaveform(
+    String path, {
+    int? sizeHint,
+    int? modifiedMsHint,
+    int audioStreamIndex = 0,
+  }) async {
     setState(() => _isLoadingWaveform = true);
-    final res = await WaveformService().extractWaveform(path, targetSampleCount: 720);
+    final res = await WaveformService().extractWaveform(
+      path,
+      targetSampleCount: 720,
+      sizeHint: sizeHint ?? _sourceMedia?.sizeBytes,
+      modifiedMsHint: modifiedMsHint ?? _sourceAsset?.modifiedAt.millisecondsSinceEpoch,
+      audioStreamIndex: audioStreamIndex,
+    );
     if (!mounted) return;
     setState(() {
       _waveform = res;
@@ -204,8 +315,10 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
     });
 
     final outDir = await OutputManager().getActiveOutputDirectory();
+    final fallbackName =
+        p.basenameWithoutExtension(_sourceAsset?.displayName ?? media.fileName);
     final baseName = _exportNameController.text.trim().isEmpty
-        ? '${p.basenameWithoutExtension(media.path)}_clip'
+        ? '${fallbackName}_clip'
         : _exportNameController.text.trim();
 
     final res = await AudioEditorExportService().exportSingleRegion(
@@ -214,6 +327,7 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
       baseName: baseName,
       format: _exportFormat,
       region: active,
+      audioStreamIndex: _selectedTrackOrdinal,
       onProgress: (pVal) {
         if (mounted) setState(() => _exportProgress = pVal);
       },
@@ -228,6 +342,7 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
     });
 
     if (res.success) {
+      await MediaRepository().registerGeneratedOutput(res.outputPath);
       widget.onExportCompleted?.call();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -253,7 +368,7 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
 
     final outDir = await OutputManager().getActiveOutputDirectory();
     final baseName = _exportNameController.text.trim().isEmpty
-        ? p.basenameWithoutExtension(media.path)
+        ? p.basenameWithoutExtension(_sourceAsset?.displayName ?? media.fileName)
         : _exportNameController.text.trim();
 
     final results = await AudioEditorExportService().exportMultipleRegions(
@@ -262,6 +377,7 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
       baseName: baseName,
       format: _exportFormat,
       regions: _editor.regions,
+      audioStreamIndex: _selectedTrackOrdinal,
       onProgress: (idx, total, prog) {
         if (mounted) {
           setState(() => _exportProgress = ((idx + prog) / total).clamp(0.0, 1.0));
@@ -270,12 +386,15 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
     );
 
     if (!mounted) return;
-    final okCount = results.where((r) => r.success).length;
+    final okResults = results.where((r) => r.success).toList();
+    for (final r in okResults) {
+      await MediaRepository().registerGeneratedOutput(r.outputPath);
+    }
     setState(() {
       _isExporting = false;
-      _statusText = 'Exported $okCount / ${results.length} regions.';
+      _statusText = 'Exported ${okResults.length} / ${results.length} regions.';
     });
-    if (okCount > 0) widget.onExportCompleted?.call();
+    if (okResults.isNotEmpty) widget.onExportCompleted?.call();
   }
 
   Future<void> _mergeRegions() async {
@@ -289,8 +408,10 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
     });
 
     final outDir = await OutputManager().getActiveOutputDirectory();
+    final fallbackName =
+        p.basenameWithoutExtension(_sourceAsset?.displayName ?? media.fileName);
     final baseName = _exportNameController.text.trim().isEmpty
-        ? '${p.basenameWithoutExtension(media.path)}_merged'
+        ? '${fallbackName}_merged'
         : '${_exportNameController.text.trim()}_merged';
 
     final res = await AudioEditorExportService().mergeRegionsToSingleFile(
@@ -299,6 +420,7 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
       baseName: baseName,
       format: _exportFormat,
       regions: _editor.regions,
+      audioStreamIndex: _selectedTrackOrdinal,
       bitrateKbps: _exportBitrate,
       onProgress: (pVal) {
         if (mounted) setState(() => _exportProgress = pVal);
@@ -313,6 +435,7 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
           : (res.errorMessage ?? 'Merge failed');
     });
     if (res.success) {
+      await MediaRepository().registerGeneratedOutput(res.outputPath);
       widget.onExportCompleted?.call();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -327,11 +450,28 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
   }
 
   Future<void> _mergeExternalAudioFiles() async {
-    final picked = await FilePicker.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: const ['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'opus'],
-    );
-    final paths = picked.map((e) => e.path).whereType<String>().toList();
+    List<String> paths = [];
+    String firstName = 'merged';
+    if (!kIsWeb && Platform.isAndroid) {
+      final imported = await MediaRepository().importViaSaf(
+        allowMultiple: true,
+        mimeTypes: const ['audio/*'],
+        selectImported: false,
+      );
+      paths = imported.map((a) => a.executableInputRef).toList();
+      if (imported.isNotEmpty) {
+        firstName = p.basenameWithoutExtension(imported.first.displayName);
+      }
+    } else {
+      final picked = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'opus'],
+      );
+      paths = picked.map((e) => e.path).whereType<String>().toList();
+      if (paths.isNotEmpty) {
+        firstName = p.basenameWithoutExtension(paths.first);
+      }
+    }
     if (paths.length < 2) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -351,7 +491,7 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
     final res = await AudioEditorExportService().mergeAudioFiles(
       filePaths: paths,
       outputDirectory: outDir.path,
-      baseName: '${p.basenameWithoutExtension(paths.first)}_combined',
+      baseName: '${firstName}_combined',
       format: _exportFormat,
       bitrateKbps: _exportBitrate,
       onProgress: (pVal) {
@@ -366,7 +506,10 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
           ? 'Combined cleanly: ${p.basename(res.outputPath)}'
           : (res.errorMessage ?? 'Merge failed');
     });
-    if (res.success) widget.onExportCompleted?.call();
+    if (res.success) {
+      await MediaRepository().registerGeneratedOutput(res.outputPath);
+      widget.onExportCompleted?.call();
+    }
   }
 
   void _applyTypedBounds() {
@@ -390,6 +533,24 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
       children: [
+        ListenableBuilder(
+          listenable: MediaRepository(),
+          builder: (context, _) {
+            final repo = MediaRepository();
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: SharedAssetPickerStrip(
+                repo: repo,
+                selectedAssetId: _sourceAsset?.id,
+                onSelectAsset: (asset) async {
+                  await repo.setActiveAsset(asset);
+                  await _loadAsset(asset);
+                },
+                onImportNewSaf: _isLoadingMedia || _isExporting ? null : _pickMediaSource,
+              ),
+            );
+          },
+        ),
         // Source Loader & External Merge Toolbar
         Wrap(
           spacing: 8,
@@ -398,7 +559,7 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
             FilledButton.tonalIcon(
               onPressed: _isLoadingMedia || _isExporting ? null : _pickMediaSource,
               icon: const Icon(Icons.folder_open_rounded, size: 18),
-              label: Text(media == null ? 'Load Audio / Video' : media.fileName),
+              label: Text(media == null ? 'Load Audio / Video (SAF)' : (_sourceAsset?.displayName ?? media.fileName)),
             ),
             OutlinedButton.icon(
               onPressed: _isExporting ? null : _mergeExternalAudioFiles,
@@ -407,6 +568,41 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
             ),
           ],
         ),
+
+        if (media != null && media.audioTracks.length > 1) ...[
+          const SizedBox(height: 10),
+          Text('Source Audio Track', style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 6),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: media.audioTracks.map((t) {
+                return Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    label: Text(
+                      'Track #${t.audioStreamIndex + 1} (${(t.language ?? 'und').toUpperCase()} • ${t.codec.toUpperCase()})',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    selected: _selectedTrackOrdinal == t.audioStreamIndex,
+                    onSelected: (_) async {
+                      setState(() => _selectedTrackOrdinal = t.audioStreamIndex);
+                      await _preparePreviewAudio(
+                        media.path,
+                        hasVideo: media.hasVideo,
+                        trackCount: media.audioTracks.length,
+                      );
+                      await _decodeWaveform(
+                        media.path,
+                        audioStreamIndex: t.audioStreamIndex,
+                      );
+                    },
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+        ],
 
         if (_isLoadingMedia)
           const Padding(
@@ -452,7 +648,10 @@ class _StudioEditorTabState extends State<StudioEditorTab> {
               setState(() => _playheadMs = ms);
               await _previewPlayer.seek(Duration(milliseconds: ms));
             },
-            onRetryWaveform: () => _decodeWaveform(media.path),
+            onRetryWaveform: () => _decodeWaveform(
+              media.path,
+              audioStreamIndex: _selectedTrackOrdinal,
+            ),
           ),
 
           const SizedBox(height: 10),

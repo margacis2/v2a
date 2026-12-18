@@ -1,24 +1,32 @@
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../models/app_info.dart';
 import '../models/conversion_config.dart';
 import '../models/conversion_job.dart';
+import '../models/media_asset.dart';
 import '../services/audio_player_service.dart';
 import '../services/database_service.dart';
 import '../services/github_update_service.dart';
 import '../services/job_queue_service.dart';
+import '../services/media_repository.dart';
 import '../services/output_manager.dart';
 import '../services/storage_service.dart';
 import '../utils/app_transitions.dart';
+import '../widgets/permission_gate_card.dart';
 import 'active_jobs_screen.dart';
 import 'audio_player_screen.dart';
 import 'file_picker_screen.dart';
 import 'history_screen.dart';
 import 'settings_screen.dart';
 import 'standalone_trimmer_screen.dart';
+import 'video_player_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   final bool embeddedInShell;
+  final VoidCallback? onOpenVideo;
+  final VoidCallback? onOpenAudio;
   final VoidCallback? onOpenConvert;
   final VoidCallback? onOpenEditor;
   final ValueChanged<ConversionPreset>? onOpenPreset;
@@ -30,6 +38,8 @@ class HomeScreen extends StatefulWidget {
   const HomeScreen({
     super.key,
     this.embeddedInShell = false,
+    this.onOpenVideo,
+    this.onOpenAudio,
     this.onOpenConvert,
     this.onOpenEditor,
     this.onOpenPreset,
@@ -146,10 +156,42 @@ class _HomeScreenState extends State<HomeScreen> {
     final hasUpdate = updater?.lastResult?.hasUpdate ?? false;
 
     final body = RefreshIndicator(
-      onRefresh: _loadDashboardData,
+      onRefresh: () async {
+        await _loadDashboardData();
+        await MediaRepository().syncDeviceAndOutputLibraries();
+      },
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
         children: [
+          if (!kIsWeb && Platform.isAndroid)
+            ListenableBuilder(
+              listenable: MediaRepository(),
+              builder: (context, _) {
+                final repo = MediaRepository();
+                if (repo.permissionStatus.isFullAccess) {
+                  return const SizedBox.shrink();
+                }
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: PermissionGateCard(
+                    status: repo.permissionStatus,
+                    compact: true,
+                    onGrantPressed: () => repo.requestMediaPermissions(),
+                    onOpenSettings: () => repo.openPermissionSettings(),
+                    onImportSaf: () async {
+                      final picked = await repo.importViaSaf(allowMultiple: true);
+                      if (picked.isNotEmpty && mounted) {
+                        if (picked.first.isVideo) {
+                          widget.onOpenVideo?.call();
+                        } else {
+                          widget.onOpenAudio?.call();
+                        }
+                      }
+                    },
+                  ),
+                );
+              },
+            ),
           if (hasUpdate) ...[
             Card(
               elevation: 0,
@@ -169,7 +211,7 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 12),
           ],
 
-          // Primary Shortcuts: Video-to-Audio Conversion & Audio Editing
+          // Primary Shortcuts: Video, Audio, Convert & Editor
           Row(
             children: [
               Expanded(
@@ -193,6 +235,26 @@ class _HomeScreenState extends State<HomeScreen> {
                   color: theme.colorScheme.secondaryContainer,
                   onColor: theme.colorScheme.onSecondaryContainer,
                   onTap: _triggerEditor,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  onPressed: widget.onOpenVideo ?? _triggerLibrary,
+                  icon: const Icon(Icons.video_library_rounded, size: 18),
+                  label: const Text('Videos & Player'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  onPressed: widget.onOpenAudio ?? _triggerLibrary,
+                  icon: const Icon(Icons.library_music_rounded, size: 18),
+                  label: const Text('Audio & Tags'),
                 ),
               ),
             ],
@@ -296,6 +358,117 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
 
           const SizedBox(height: 18),
+          ListenableBuilder(
+            listenable: MediaRepository(),
+            builder: (context, _) {
+              final recentAssets = MediaRepository().recentMedia.take(6).toList();
+              if (recentAssets.isEmpty) return const SizedBox.shrink();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Recent Device & Imported Media', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800)),
+                      TextButton(
+                        onPressed: _triggerLibrary,
+                        child: const Text('Browse All'),
+                      ),
+                    ],
+                  ),
+                  SizedBox(
+                    height: 82,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: recentAssets.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 10),
+                      itemBuilder: (ctx, i) {
+                        final asset = recentAssets[i];
+                        return SizedBox(
+                          width: 210,
+                          child: Card(
+                            elevation: 0,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              side: BorderSide(color: theme.colorScheme.outlineVariant.withValues(alpha: 0.6)),
+                            ),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(14),
+                              onTap: () async {
+                                await MediaRepository().setActiveAsset(asset);
+                                if (!mounted) return;
+                                if (asset.category == MediaCategory.video) {
+                                  Navigator.of(context).push(
+                                    AppTransitions.slideFadeRoute(
+                                      VideoPlayerScreen(playlist: [asset]),
+                                    ),
+                                  );
+                                } else {
+                                  final ok = await AudioPlayerService().playAsset(asset);
+                                  if (ok && mounted) {
+                                    Navigator.of(context).push(
+                                      AppTransitions.slideFadeRoute(
+                                        AudioPlayerScreen(
+                                          filePath: asset.executableInputRef,
+                                          asset: asset,
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                }
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.all(10),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 44,
+                                      height: 44,
+                                      clipBehavior: Clip.antiAlias,
+                                      decoration: BoxDecoration(
+                                        color: theme.colorScheme.primaryContainer,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: (asset.thumbnailPath != null && File(asset.thumbnailPath!).existsSync())
+                                          ? Image.file(File(asset.thumbnailPath!), fit: BoxFit.cover)
+                                          : Icon(
+                                              asset.isVideo ? Icons.movie_rounded : Icons.music_note_rounded,
+                                              color: theme.colorScheme.onPrimaryContainer,
+                                            ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            asset.displayName,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                          ),
+                                          Text(
+                                            '${asset.category == MediaCategory.video ? 'VIDEO' : 'AUDIO'} • ${asset.formattedDuration}',
+                                            style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                ],
+              );
+            },
+          ),
           // Recent Conversions
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -406,7 +579,7 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(height: 14),
           Center(
             child: Text(
-              'V2A v${AppInfo.fullVersion} • ${AppInfo.edition} • ${AppInfo.developerName}',
+              'V2A v${AppInfo.fullVersion} • ${AppInfo.edition}',
               style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant),
             ),
           ),
