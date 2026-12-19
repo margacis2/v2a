@@ -4,8 +4,8 @@ class AppInfo {
   static const String appName = 'V2A';
   static const String appTitle = 'V2A — Audio Conversion Studio';
   static const String edition = 'Audio Conversion Studio';
-  static const String version = '2.0.1';
-  static const int buildNumber = 201;
+  static const String version = '2.0.2';
+  static const int buildNumber = 202;
   static const String fullVersion = '$version+$buildNumber';
 
   static const String githubUsername = 'margacis2';

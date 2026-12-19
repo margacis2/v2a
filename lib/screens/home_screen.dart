@@ -16,12 +16,14 @@ import '../services/storage_service.dart';
 import '../utils/app_transitions.dart';
 import '../widgets/permission_gate_card.dart';
 import 'active_jobs_screen.dart';
+import 'ai_studio_screen.dart';
 import 'audio_player_screen.dart';
 import 'file_picker_screen.dart';
 import 'history_screen.dart';
 import 'settings_screen.dart';
 import 'standalone_trimmer_screen.dart';
 import 'video_player_screen.dart';
+import 'voice_recorder_sheet.dart';
 
 class HomeScreen extends StatefulWidget {
   final bool embeddedInShell;
@@ -140,9 +142,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (job.finalOutputPath.isEmpty) return;
     final ok = await AudioPlayerService().playSingleFile(job.finalOutputPath);
     if (ok && mounted) {
-      Navigator.of(context).push(
-        AppTransitions.slideFadeRoute(AudioPlayerScreen(filePath: job.finalOutputPath)),
-      );
+      await AudioPlayerScreen.open(context, filePath: job.finalOutputPath);
     }
   }
 
@@ -255,6 +255,29 @@ class _HomeScreenState extends State<HomeScreen> {
                   onPressed: widget.onOpenAudio ?? _triggerLibrary,
                   icon: const Icon(Icons.library_music_rounded, size: 18),
                   label: const Text('Audio & Tags'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => AiStudioScreen.open(
+                    context,
+                    initialAsset: MediaRepository().activeAsset,
+                  ),
+                  icon: const Icon(Icons.auto_fix_high_rounded, size: 18),
+                  label: const Text('AI Enhancement'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => VoiceRecorderSheet.show(context),
+                  icon: const Icon(Icons.mic_rounded, size: 18),
+                  label: const Text('Voice Recorder'),
                 ),
               ),
             ],
@@ -406,13 +429,10 @@ class _HomeScreenState extends State<HomeScreen> {
                                 } else {
                                   final ok = await AudioPlayerService().playAsset(asset);
                                   if (ok && mounted) {
-                                    Navigator.of(context).push(
-                                      AppTransitions.slideFadeRoute(
-                                        AudioPlayerScreen(
-                                          filePath: asset.executableInputRef,
-                                          asset: asset,
-                                        ),
-                                      ),
+                                    await AudioPlayerScreen.open(
+                                      context,
+                                      filePath: asset.executableInputRef,
+                                      asset: asset,
                                     );
                                   }
                                 }

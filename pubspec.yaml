@@ -2,7 +2,7 @@ name: v2a
 description: "V2A — Privacy-focused Video-to-Audio Conversion and Audio Editing Studio."
 publish_to: 'none'
 
-version: 2.0.1+201
+version: 2.0.2+202
 
 environment:
   sdk: ^3.12.2
@@ -33,6 +33,7 @@ dependencies:
   window_manager: ^0.5.2
   http: ^1.6.0
   crypto: ^3.0.6
+  ffi: ^2.1.3
 
 dev_dependencies:
   flutter_test:

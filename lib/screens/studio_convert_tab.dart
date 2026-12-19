@@ -15,11 +15,12 @@ import '../services/conversion_planner.dart';
 import '../services/job_queue_service.dart';
 import '../services/media_metadata_service.dart';
 import '../services/media_repository.dart';
+import '../services/native_bridge_ffi.dart';
 import '../services/output_manager.dart';
 import '../widgets/audio_processing_panel.dart';
 import '../widgets/audio_trimmer_widget.dart';
 import '../widgets/bitrate_selector_widget.dart';
-import '../widgets/permission_gate_card.dart';
+import '../widgets/device_resource_panel.dart';
 import 'media_details_screen.dart';
 import 'studio_screen.dart';
 import 'video_player_screen.dart';
@@ -48,6 +49,7 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
 
   final List<MediaFile> _files = [];
   final Map<String, MediaAsset> _assetsByPath = {};
+  final Set<String> _selectedFilePaths = {};
   int _activeIndex = 0;
   final Map<String, AudioFormat> _perFileFormatOverrides = {};
   final Map<String, int> _perFileTrackOverrides = {};
@@ -551,6 +553,122 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
     }
   }
 
+  String _estimateFormatBytesLabel(MediaFile media, AudioFormat fmt) {
+    final est = NativeBridgeFfi().estimateOutputBytes(
+      durationMs: media.duration.inMilliseconds,
+      bitrateKbps: _bitrateKbps,
+      sampleRate: _sampleRateHz,
+      channels: 2,
+      formatCode: NativeBridgeFfi.formatCodeForExtension(fmt.extension),
+    );
+    if (est <= 0) return '';
+    if (est < 1024 * 1024) return ' • ~${(est / 1024).toStringAsFixed(0)} KB';
+    return ' • ~${(est / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  Future<void> _openLibraryPickerSheet() async {
+    final repo = MediaRepository();
+    final picked = await showModalBottomSheet<List<MediaAsset>>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) {
+        final chosen = <String>{};
+        return DefaultTabController(
+          length: 2,
+          child: StatefulBuilder(
+            builder: (ctx, setSheetState) {
+              final videos = repo.videos;
+              final audios = repo.audios;
+              Widget buildList(List<MediaAsset> list, bool isVideo) {
+                if (list.isEmpty) {
+                  return Center(
+                    child: Text(
+                      isVideo ? 'No videos in Media Library yet' : 'No audio files in Media Library yet',
+                      style: TextStyle(color: Theme.of(ctx).colorScheme.onSurfaceVariant),
+                    ),
+                  );
+                }
+                return ListView.builder(
+                  itemCount: list.length,
+                  itemBuilder: (c, idx) {
+                    final a = list[idx];
+                    final checked = chosen.contains(a.id);
+                    return CheckboxListTile(
+                      value: checked,
+                      onChanged: (v) => setSheetState(() {
+                        if (v == true) {
+                          chosen.add(a.id);
+                        } else {
+                          chosen.remove(a.id);
+                        }
+                      }),
+                      secondary: Icon(isVideo ? Icons.movie_outlined : Icons.music_note_rounded),
+                      title: Text(a.displayName, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      subtitle: Text(
+                        '${isVideo ? "VIDEO" : "AUDIO"} • ${a.formattedDuration} • ${a.formattedSize}',
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                    );
+                  },
+                );
+              }
+
+              return SizedBox(
+                height: MediaQuery.of(ctx).size.height * 0.72,
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                      child: Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Add from Media Library',
+                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                          FilledButton(
+                            onPressed: chosen.isEmpty
+                                ? null
+                                : () {
+                                    final all = [...videos, ...audios];
+                                    Navigator.of(ctx).pop(
+                                      all.where((a) => chosen.contains(a.id)).toList(),
+                                    );
+                                  },
+                            child: Text('Add (${chosen.length})'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const TabBar(
+                      tabs: [
+                        Tab(text: 'Videos'),
+                        Tab(text: 'Audio'),
+                      ],
+                    ),
+                    Expanded(
+                      child: TabBarView(
+                        children: [
+                          buildList(videos, true),
+                          buildList(audios, false),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        );
+      },
+    );
+    if (picked != null && picked.isNotEmpty) {
+      await _loadMediaAssets(picked);
+    }
+  }
+
   String _formatSampleRate(int hz) {
     if (hz == 0) return 'Original';
     if (hz == 22050) return '22.05 kHz';
@@ -567,27 +685,15 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
         : _format;
     final activePlan = _computeActivePlan();
 
+    final appState = Provider.of<AppStateProvider>(context);
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 36),
       children: [
-        ListenableBuilder(
-          listenable: MediaRepository(),
-          builder: (context, _) {
-            final repo = MediaRepository();
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: SharedAssetPickerStrip(
-                repo: repo,
-                selectedAssetId: activeMedia != null ? _assetsByPath[activeMedia.path]?.id : null,
-                onSelectAsset: (asset) async {
-                  await repo.setActiveAsset(asset);
-                  await _loadMediaAssets([asset]);
-                },
-                onImportNewSaf: _isInspecting ? null : _pickFiles,
-              ),
-            );
-          },
-        ),
+        if (appState.showResourceMonitor)
+          const Padding(
+            padding: EdgeInsets.only(bottom: 8),
+            child: DeviceResourcePanel(compact: true),
+          ),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -595,7 +701,12 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
             FilledButton.icon(
               onPressed: _isInspecting ? null : _pickFiles,
               icon: const Icon(Icons.add_rounded, size: 18),
-              label: Text(_files.isEmpty ? 'Import Media (SAF)' : 'Add More Files'),
+              label: Text(_files.isEmpty ? 'Add Files (SAF)' : 'Add Files'),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: _isInspecting ? null : _openLibraryPickerSheet,
+              icon: const Icon(Icons.video_library_outlined, size: 18),
+              label: const Text('From Library'),
             ),
             if (kIsWeb || !Platform.isAndroid)
               FilledButton.tonalIcon(
@@ -607,15 +718,55 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
               OutlinedButton.icon(
                 onPressed: () {
                   setState(() {
+                    if (_selectedFilePaths.length == _files.length) {
+                      _selectedFilePaths.clear();
+                    } else {
+                      _selectedFilePaths
+                        ..clear()
+                        ..addAll(_files.map((f) => f.path));
+                    }
+                  });
+                },
+                icon: Icon(
+                  _selectedFilePaths.length == _files.length
+                      ? Icons.deselect_rounded
+                      : Icons.select_all_rounded,
+                  size: 18,
+                ),
+                label: Text(_selectedFilePaths.length == _files.length ? 'Deselect All' : 'Select All'),
+              ),
+            if (_selectedFilePaths.isNotEmpty)
+              OutlinedButton.icon(
+                onPressed: () {
+                  setState(() {
+                    _files.removeWhere((f) => _selectedFilePaths.contains(f.path));
+                    for (final path in _selectedFilePaths) {
+                      _assetsByPath.remove(path);
+                      _perFileFormatOverrides.remove(path);
+                      _perFileTrackOverrides.remove(path);
+                    }
+                    _selectedFilePaths.clear();
+                    _activeIndex = _files.isEmpty ? 0 : _activeIndex.clamp(0, _files.length - 1);
+                    if (_files.isNotEmpty) _selectActiveFile(_activeIndex);
+                  });
+                },
+                icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                label: Text('Remove (${_selectedFilePaths.length})'),
+              ),
+            if (_files.isNotEmpty)
+              OutlinedButton.icon(
+                onPressed: () {
+                  setState(() {
                     _files.clear();
                     _assetsByPath.clear();
+                    _selectedFilePaths.clear();
                     _perFileFormatOverrides.clear();
                     _perFileTrackOverrides.clear();
                     _activeIndex = 0;
                   });
                 },
                 icon: const Icon(Icons.clear_all_rounded, size: 18),
-                label: const Text('Clear'),
+                label: const Text('Clear Queue'),
               ),
           ],
         ),
@@ -673,28 +824,54 @@ class _StudioConvertTabState extends State<StudioConvertTab> {
                 final perFmt = _perFileFormatOverrides[f.path] ?? _format;
                 return ListTile(
                   selected: isSelected,
-                  leading: CircleAvatar(
-                    backgroundColor: f.isCorrupted
-                        ? theme.colorScheme.errorContainer
-                        : theme.colorScheme.primaryContainer,
-                    child: Icon(
-                      f.hasVideo ? Icons.movie_outlined : Icons.music_note_rounded,
-                      size: 20,
-                      color: f.isCorrupted
-                          ? theme.colorScheme.onErrorContainer
-                          : theme.colorScheme.onPrimaryContainer,
-                    ),
+                  leading: Checkbox(
+                    value: _selectedFilePaths.contains(f.path),
+                    onChanged: (v) {
+                      setState(() {
+                        if (v == true) {
+                          _selectedFilePaths.add(f.path);
+                        } else {
+                          _selectedFilePaths.remove(f.path);
+                        }
+                      });
+                    },
                   ),
-                  title: Text(
-                    f.fileName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                  title: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        margin: const EdgeInsets.only(right: 6),
+                        decoration: BoxDecoration(
+                          color: f.hasVideo
+                              ? theme.colorScheme.secondaryContainer
+                              : theme.colorScheme.primaryContainer,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          f.hasVideo ? 'VIDEO' : 'AUDIO',
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                            color: f.hasVideo
+                                ? theme.colorScheme.onSecondaryContainer
+                                : theme.colorScheme.onPrimaryContainer,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          f.fileName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ],
                   ),
                   subtitle: Text(
                     f.isCorrupted
                         ? (f.validationError ?? 'Invalid media file')
-                        : '${f.formattedDuration} • ${f.formattedSize} • ${f.audioTracks.length} track(s)',
+                        : '${f.formattedDuration} • ${f.formattedSize} • ${f.audioTracks.length} track(s)${_estimateFormatBytesLabel(f, perFmt)}',
                     style: TextStyle(
                       fontSize: 11,
                       color: f.isCorrupted ? theme.colorScheme.error : null,

@@ -2,6 +2,21 @@
 
 All notable changes to **V2A — Audio Conversion Studio** are documented in this file.
 
+## [2.0.2+202] — 2026-12-19
+
+### Added
+- **Rust Core FFI (`native/v2a_core`) & C/C++ NDK DSP (`native/v2a_dsp`)**: Added thread-safe Rust conversion job scheduler, adaptive RAM/thermal resource policy (`LowMemory`, `Balanced`, `Performance`), output byte estimator, native C++ PCM peak extraction, RBJ biquad/dynamics DSP, and RNNoise C99 speech denoising (`-DUSE_WEIGHTS_FILE=1`, 16 KiB ELF alignment).
+- **Real-Time Device Resource Monitor (`DeviceResourcePanel`)**: Displays live RAM, app memory, CPU %, thermal status, battery, and storage in Settings and Studio Convert.
+- **AI Audio Enhancement Studio & Model Manager (`AiStudioScreen`, `AiAudioService`, `AiModelManager`)**: Offline noise removal, real DSP Voice Styles, A/B Original vs Enhanced preview, before/after waveforms, and consent-based SHA-256-verified downloads (RNNoise, DeepFilterNet3, GTCRN).
+- **Voice & Audio Recorder (`VoiceRecorderSheet`, `AudioRecorderService`)**: Native Android `MediaRecorder` channel (`M4A/MP3/WAV`, pause/resume, live meter, mic noise suppression) with automatic `MediaRepository` registration.
+- **Categorized Tools Catalogue (`ToolsCatalogueTab`)**: 7 searchable categories with favorites, recently used, I/O badges, and compatibility notices.
+
+### Changed & Fixed
+- **Fixed Audio Studio Infinite Loading & Rescan Bugs**: Added `MediaLibraryLoadState` incremental states, `_scanEpoch` cancellation, SQLite-first presentation, `Isolate.run` duplicate hashing, 250 ms debounced listener, and pagination (`60` items/page).
+- **Fixed File Deletion Reappearing & Duplicates**: Upgraded SQLite to v5 (`dismissed_assets`), added Android 11+ `MediaStore.createDeleteRequest` + SAF `DocumentFile.delete`, and separated `DeleteScope` (`queueOnly`, `libraryIndexOnly`, `physicalFile`).
+- **Fixed Audio Player Navigation**: Converted full player to non-stacking `AudioPlayerScreen.open` modal sheet and upgraded `_MiniAudioBar` with live progress and Stop/Close.
+- **Redesigned `StudioConvertTab` & `ToolsSectionScreen`**: Replaced horizontal strip with `Add Files (SAF)`, `From Library` multi-select sheet, `Select All / Remove Selected / Clear Queue`, `VIDEO` vs `AUDIO` badges, and live size estimates.
+
 ## [2.0.1+201] — 2026-12-18
 
 ### Added

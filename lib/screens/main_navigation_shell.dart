@@ -341,16 +341,11 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
                 filePath: currentAudioPath,
                 asset: currentAsset,
                 playerService: playerService,
-                onOpenPlayer: () {
-                  Navigator.of(context).push(
-                    AppTransitions.slideFadeRoute(
-                      AudioPlayerScreen(
-                        filePath: currentAudioPath,
-                        asset: currentAsset,
-                      ),
-                    ),
-                  );
-                },
+                onOpenPlayer: () => AudioPlayerScreen.open(
+                  context,
+                  filePath: currentAudioPath,
+                  asset: currentAsset,
+                ),
               ),
             NavigationBar(
               selectedIndex: _currentIndex,
@@ -426,32 +421,67 @@ class _MiniAudioBar extends StatelessWidget {
           color: theme.colorScheme.surfaceContainerHighest,
           child: InkWell(
             onTap: onOpenPlayer,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              child: Row(
-                children: [
-                  Icon(Icons.music_note_rounded, color: theme.colorScheme.primary, size: 20),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                    ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                StreamBuilder<Duration>(
+                  stream: playerService.player.positionStream,
+                  initialData: playerService.player.position,
+                  builder: (context, posSnap) {
+                    final total = playerService.player.duration?.inMilliseconds ?? 0;
+                    final pos = posSnap.data?.inMilliseconds ?? 0;
+                    final frac = total > 0 ? (pos / total).clamp(0.0, 1.0) : 0.0;
+                    return LinearProgressIndicator(
+                      value: frac,
+                      minHeight: 2.5,
+                      backgroundColor: theme.colorScheme.outlineVariant.withValues(alpha: 0.3),
+                    );
+                  },
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  child: Row(
+                    children: [
+                      Icon(Icons.music_note_rounded, color: theme.colorScheme.primary, size: 20),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                            ),
+                            if (asset?.embeddedTags.artist != null &&
+                                asset!.embeddedTags.artist!.isNotEmpty)
+                              Text(
+                                asset!.embeddedTags.artist!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
+                              ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: isPlaying ? 'Pause' : 'Play',
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded),
+                        onPressed: () => isPlaying ? playerService.pause() : playerService.play(),
+                      ),
+                      IconButton(
+                        tooltip: 'Stop & Close Mini Player',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        onPressed: playerService.stop,
+                      ),
+                    ],
                   ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: Icon(isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded),
-                    onPressed: () => isPlaying ? playerService.pause() : playerService.play(),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.close_rounded, size: 18),
-                    onPressed: playerService.stop,
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         );

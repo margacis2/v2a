@@ -1,8 +1,11 @@
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import '../models/conversion_config.dart';
 import '../models/library_models.dart';
+import '../models/media_asset.dart';
 import '../models/media_file.dart';
 import 'database_service.dart';
 import 'media_metadata_service.dart';
@@ -239,10 +242,33 @@ class AudioLibraryService {
       if (entry.value.length < 2) continue;
       final byHash = <String, List<AudioLibraryItem>>{};
       for (final item in entry.value) {
-        final f = File(item.filePath);
-        if (!await f.exists()) continue;
-        final digest = await sha256.bind(f.openRead()).first;
-        byHash.putIfAbsent(digest.toString(), () => []).add(item);
+        if (item.filePath.startsWith('content://')) continue;
+        final path = item.filePath;
+        final size = item.sizeBytes;
+        final fingerprint = await Isolate.run<String?>(() async {
+          final f = File(path);
+          if (!await f.exists()) return null;
+          // For very large files (>150 MB), hash head + tail 64 KB + size to avoid memory/IO stalls
+          if (size > 150 * 1024 * 1024) {
+            final raf = await f.open();
+            try {
+              final head = await raf.read(65536);
+              await raf.setPosition((size - 65536).clamp(0, size));
+              final tail = await raf.read(65536);
+              final combined = BytesBuilder()
+                ..add(head)
+                ..add(tail);
+              return '${size}_${sha256.convert(combined.takeBytes())}';
+            } finally {
+              await raf.close();
+            }
+          }
+          final digest = await sha256.bind(f.openRead()).first;
+          return digest.toString();
+        });
+        if (fingerprint != null) {
+          byHash.putIfAbsent(fingerprint, () => []).add(item);
+        }
       }
       for (final hEntry in byHash.entries) {
         if (hEntry.value.length >= 2) {
@@ -360,27 +386,50 @@ class AudioLibraryService {
     List<AudioLibraryItem> items, {
     bool deleteFilesFromDisk = true,
   }) async {
+    if (items.isEmpty) return 0;
     int count = 0;
     final db = DatabaseService();
+    final repo = MediaRepository();
+
+    final matchedAssets = <MediaAsset>[];
+    final unmatchedItems = <AudioLibraryItem>[];
+
     for (final item in items) {
-      if (item.filePath.startsWith('content://')) {
-        final match = MediaRepository()
-            .audios
-            .where((a) => a.executableInputRef == item.filePath || a.contentUri == item.filePath)
-            .firstOrNull;
-        if (match != null) {
-          await MediaRepository().removeAsset(match.id, deletePhysicalFile: false);
-          count++;
-        }
-        continue;
+      final norm = item.filePath.startsWith('content://')
+          ? item.filePath
+          : p.normalize(item.filePath);
+      final match = repo.audios.where((a) {
+        final afp = a.filePath != null ? p.normalize(a.filePath!) : '';
+        return a.contentUri == item.filePath ||
+            a.executableInputRef == item.filePath ||
+            (afp.isNotEmpty && afp == norm);
+      }).firstOrNull;
+      if (match != null) {
+        matchedAssets.add(match);
+      } else {
+        unmatchedItems.add(item);
       }
-      if (deleteFilesFromDisk) {
+    }
+
+    if (matchedAssets.isNotEmpty) {
+      final res = await repo.deleteAssets(
+        matchedAssets,
+        scope: deleteFilesFromDisk
+            ? DeleteScope.physicalFile
+            : DeleteScope.libraryIndexOnly,
+      );
+      count += res.removedCount;
+    }
+
+    for (final item in unmatchedItems) {
+      if (deleteFilesFromDisk && !item.filePath.startsWith('content://')) {
         try {
           final f = File(item.filePath);
           if (await f.exists()) await f.delete();
         } catch (_) {}
       }
       _probeCache.remove(item.filePath);
+      await db.deleteJobsByOutputPath(item.filePath);
       await db.removePlaybackRecord(item.filePath);
       if (item.sourceJobId != null) {
         await db.deleteJob(item.sourceJobId!);

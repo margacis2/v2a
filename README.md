@@ -1,16 +1,16 @@
-# V2A — Audio Conversion Studio (`2.0.1+201`)
+# V2A — Audio Conversion Studio (`2.0.2+202`)
 
 <p align="center">
   <img src="android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="96" height="96" alt="V2A Logo" />
 </p>
 
 <p align="center">
-  <b>Privacy-first Video-to-Audio Conversion, Media Library, Media3 Playback, Waveform Editing, and Audio Processing Studio for Android and Desktop.</b><br>
+  <b>Privacy-first Video-to-Audio Conversion, Native Rust/C++ Performance Engine, AI Speech Enhancement, Media Library, and Media3 Playback Studio for Android and Desktop.</b><br>
   Project Repository: <a href="https://github.com/margacis2/v2a">github.com/margacis2/v2a</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/margacis2/v2a/releases"><img src="https://img.shields.io/badge/Releases-v2.0.0%20%7C%202.0.1-blue?style=flat-square" alt="Releases" /></a>
+  <a href="https://github.com/margacis2/v2a/releases"><img src="https://img.shields.io/badge/Releases-v2.0.0%20%7C%202.0.1%20%7C%202.0.2-blue?style=flat-square" alt="Releases" /></a>
   <img src="https://img.shields.io/badge/Platform-Android%20|%20Windows%20|%20macOS%20|%20Linux-brightgreen?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/Android%20App%20ID-com.v2a.converter.v2a-success?style=flat-square" alt="Android ID" />
   <img src="https://img.shields.io/badge/Desktop%20App%20ID-com.v2a.converter.desktop-blueviolet?style=flat-square" alt="Desktop ID" />
@@ -20,10 +20,21 @@
 
 ---
 
-## Release Status (`2.0.1+201`)
+## Release Status (`2.0.2+202`)
 
-- **Current Source Version:** `2.0.1+201` (`Android` Application ID: `com.v2a.converter.v2a` · `Desktop` ID: `com.v2a.converter.desktop`)
+- **Current Source Version:** `2.0.2+202` (`Android` Application ID: `com.v2a.converter.v2a` · `Desktop` ID: `com.v2a.converter.desktop`)
 - **Official Published Releases:** [github.com/margacis2/v2a/releases](https://github.com/margacis2/v2a/releases) (Binary APK/AAB and desktop installer packages are distributed exclusively through GitHub Releases / GitHub Actions and are never committed to source control.)
+
+---
+
+## What's New in V2A 2.0.2
+
+- **Audio Studio Loading, Deletion & Dedup Repair**: Replaced blocking scans with `MediaLibraryLoadState` incremental loading, SQLite v5 `dismissed_assets` persistence (deleted files never reappear on rescan), `Isolate.run` SHA-256 deduplication, and paginated lists (`60` items/page).
+- **Rust Core + C/C++ NDK DSP (`native/v2a_core`, `native/v2a_dsp`)**: Added thread-safe Rust job scheduler, adaptive 4 GB / 6 GB / 8 GB+ RAM & thermal concurrency policies, native PCM waveform peak extraction, RBJ biquad/dynamics DSP, and RNNoise C99 speech denoising (`-DUSE_WEIGHTS_FILE=1`, `16 KiB` ELF alignment).
+- **Real-Time Device Resource Monitor (`DeviceResourcePanel`)**: Live RAM, app memory, CPU %, thermal status, battery, and storage telemetry in Settings and Studio Convert.
+- **AI Audio Enhancement Studio & Model Manager (`AiStudioScreen`, `AiModelManager`)**: Offline noise removal, real DSP Voice Styles, A/B Original vs Enhanced preview, before/after waveforms, and SHA-256-verified model downloads (RNNoise, DeepFilterNet3, GTCRN).
+- **Voice & Audio Recorder + Categorized Tools Catalogue**: Native Android `MediaRecorder` sheet (`M4A/MP3/WAV`, pause/resume, live meter) and 7-category searchable Tools Catalogue.
+- **Non-Stacking Audio Player & Persistent Mini-Player**: Modal full player with live mini-player progress bar and explicit Stop/Close.
 
 ---
 

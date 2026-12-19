@@ -60,3 +60,5 @@ local.properties
 /android/build/
 .agents/
 skills-lock.json
+native/v2a_core/target/
+android/app/.cxx/

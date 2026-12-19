@@ -7,6 +7,16 @@ import '../models/performance_stats.dart';
 import '../services/performance_monitor_service.dart';
 import '../services/storage_service.dart';
 
+enum ResourceProfileMode {
+  auto('Auto (Adaptive)'),
+  lowMemory('Low Memory (<=4 GB)'),
+  balanced('Balanced (6–8 GB)'),
+  performance('Performance (8+ GB)');
+
+  final String label;
+  const ResourceProfileMode(this.label);
+}
+
 enum AppThemePreference {
   system('System'),
   light('Light'),
@@ -24,6 +34,8 @@ class AppStateProvider extends ChangeNotifier {
   static const String _keyDefaultFormat = 'v2a_default_format';
   static const String _keyDefaultBitrate = 'v2a_default_bitrate';
   static const String _keyAutoUpdateCheck = 'v2a_auto_update_check';
+  static const String _keyShowResourceMonitor = 'v2a_show_resource_monitor';
+  static const String _keyResourceProfile = 'v2a_resource_profile';
 
   AppThemePreference _themePreference = AppThemePreference.system;
   AppThemePreference get themePreference => _themePreference;
@@ -53,6 +65,12 @@ class AppStateProvider extends ChangeNotifier {
 
   bool _autoCheckUpdates = true;
   bool get autoCheckUpdates => _autoCheckUpdates;
+
+  bool _showResourceMonitor = true;
+  bool get showResourceMonitor => _showResourceMonitor;
+
+  ResourceProfileMode _resourceProfile = ResourceProfileMode.auto;
+  ResourceProfileMode get resourceProfile => _resourceProfile;
 
   final List<MediaFile> _selectedFiles = [];
   List<MediaFile> get selectedFiles => List.unmodifiable(_selectedFiles);
@@ -89,6 +107,14 @@ class AppStateProvider extends ChangeNotifier {
 
     _defaultBitrate = prefs.getInt(_keyDefaultBitrate) ?? 192;
     _autoCheckUpdates = prefs.getBool(_keyAutoUpdateCheck) ?? true;
+    _showResourceMonitor = prefs.getBool(_keyShowResourceMonitor) ?? true;
+    final profileStr = prefs.getString(_keyResourceProfile);
+    if (profileStr != null) {
+      _resourceProfile = ResourceProfileMode.values.firstWhere(
+        (p) => p.name == profileStr,
+        orElse: () => ResourceProfileMode.auto,
+      );
+    }
     notifyListeners();
   }
 
@@ -166,6 +192,20 @@ class AppStateProvider extends ChangeNotifier {
     _autoCheckUpdates = enabled;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyAutoUpdateCheck, enabled);
+    notifyListeners();
+  }
+
+  Future<void> setShowResourceMonitor(bool show) async {
+    _showResourceMonitor = show;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyShowResourceMonitor, show);
+    notifyListeners();
+  }
+
+  Future<void> setResourceProfile(ResourceProfileMode profile) async {
+    _resourceProfile = profile;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyResourceProfile, profile.name);
     notifyListeners();
   }
 

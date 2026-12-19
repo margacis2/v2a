@@ -12,6 +12,7 @@ import '../services/media_storage_bridge.dart';
 import '../services/output_manager.dart';
 import '../services/storage_service.dart';
 import '../services/waveform_service.dart';
+import '../widgets/device_resource_panel.dart';
 import '../widgets/github_update_card.dart';
 import 'onboarding_screen.dart';
 
@@ -233,7 +234,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
 
           const SizedBox(height: 18),
-          // 3. Storage & Engine Maintenance
+          // 3. Real-Time Device Resource Monitor & Adaptive Profile
+          Text('Device Resources & Profile', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 8),
+          const DeviceResourcePanel(),
+          const SizedBox(height: 8),
+          Card(
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: theme.colorScheme.outlineVariant.withValues(alpha: 0.6)),
+            ),
+            child: Column(
+              children: [
+                SwitchListTile(
+                  title: const Text('Show Resource Monitor Panel'),
+                  subtitle: const Text('Display RAM, memory, CPU & thermal telemetry'),
+                  value: appState.showResourceMonitor,
+                  onChanged: appState.setShowResourceMonitor,
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Text('Memory & Concurrency Profile', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+                      ),
+                      DropdownButton<ResourceProfileMode>(
+                        value: appState.resourceProfile,
+                        underline: const SizedBox.shrink(),
+                        items: ResourceProfileMode.values
+                            .map((m) => DropdownMenuItem(value: m, child: Text(m.label, style: const TextStyle(fontSize: 12))))
+                            .toList(),
+                        onChanged: (m) {
+                          if (m != null) appState.setResourceProfile(m);
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 18),
+          // 4. Storage & Engine Maintenance
           Text('Storage & Diagnostics', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800)),
           const SizedBox(height: 8),
           Card(

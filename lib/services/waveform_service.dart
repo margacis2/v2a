@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'desktop_media_engine.dart';
 import 'media_metadata_service.dart';
+import 'native_bridge_ffi.dart';
 
 class WaveformExtractionResult {
   final List<double> peaks;
@@ -272,6 +273,18 @@ class WaveformService {
 
       final fileLen = await tempPcm.length();
       if (fileLen < 2) return const [];
+
+      if (fileLen <= 16 * 1024 * 1024 && NativeBridgeFfi().isDspLoaded) {
+        final bytes = await tempPcm.readAsBytes();
+        final nativePeaks = NativeBridgeFfi().extractPcmPeaksI16(
+          bytes,
+          channels: 1,
+          targetBins: targetSampleCount,
+        );
+        if (nativePeaks != null && nativePeaks.isNotEmpty) {
+          return _resamplePeaks(nativePeaks, targetSampleCount);
+        }
+      }
 
       final totalSamples = fileLen ~/ 2;
       final samplesPerBucket =

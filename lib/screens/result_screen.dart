@@ -4,7 +4,6 @@ import 'package:open_filex/open_filex.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/conversion_job.dart';
 import '../services/audio_player_service.dart';
-import '../utils/app_transitions.dart';
 import 'audio_player_screen.dart';
 import 'main_navigation_shell.dart';
 
@@ -49,11 +48,7 @@ class ResultScreen extends StatelessWidget {
     final success = await audioService.playSingleFile(job.finalOutputPath);
 
     if (success && context.mounted) {
-      Navigator.of(context).push(
-        AppTransitions.slideFadeRoute(
-          AudioPlayerScreen(filePath: job.finalOutputPath),
-        ),
-      );
+      await AudioPlayerScreen.open(context, filePath: job.finalOutputPath);
     }
   }
 

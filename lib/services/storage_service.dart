@@ -42,6 +42,53 @@ class FolderStorageInfo {
   String get sizeFormatted => StorageService.formatBytes(totalSizeBytes);
 }
 
+class DeviceResourceSnapshot {
+  final int totalRamBytes;
+  final int availableRamBytes;
+  final int appMemoryBytes;
+  final bool lowMemory;
+  final double? cpuUsagePercent;
+  final String cpuArch;
+  final int cpuCores;
+  final int? batteryLevel;
+  final double? batteryTempC;
+  final String thermalStatus;
+  final int totalStorageBytes;
+  final int availableStorageBytes;
+  final bool isVerified;
+
+  const DeviceResourceSnapshot({
+    required this.totalRamBytes,
+    required this.availableRamBytes,
+    required this.appMemoryBytes,
+    this.lowMemory = false,
+    this.cpuUsagePercent,
+    this.cpuArch = 'unknown',
+    this.cpuCores = 4,
+    this.batteryLevel,
+    this.batteryTempC,
+    this.thermalStatus = 'Normal',
+    this.totalStorageBytes = 0,
+    required this.availableStorageBytes,
+    this.isVerified = true,
+  });
+
+  int get usedRamBytes => (totalRamBytes - availableRamBytes).clamp(0, totalRamBytes);
+
+  double get ramUsageFraction =>
+      totalRamBytes > 0 ? (usedRamBytes / totalRamBytes).clamp(0.0, 1.0) : 0.0;
+
+  String get ramSummary {
+    if (totalRamBytes <= 0) return 'Unavailable';
+    final usedGb = usedRamBytes / (1024 * 1024 * 1024);
+    final totalGb = totalRamBytes / (1024 * 1024 * 1024);
+    return '${usedGb.toStringAsFixed(1)} GB / ${totalGb.toStringAsFixed(0)} GB';
+  }
+
+  String get appMemoryFormatted => StorageService.formatBytes(appMemoryBytes);
+  String get availableStorageFormatted => StorageService.formatBytes(availableStorageBytes);
+}
+
 class StorageService {
   static const MethodChannel _channel = MethodChannel('com.v2a.converter/storage');
 
@@ -167,6 +214,84 @@ class StorageService {
       } catch (_) {}
     }
     return 'Optimal';
+  }
+
+  /// Queries real-time RAM, app memory, CPU, battery, thermal, and storage telemetry.
+  /// Never fabricates unmeasurable CPU percentages.
+  Future<DeviceResourceSnapshot> getDeviceResourceSnapshot({String? customPath}) async {
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+          'getDeviceResourceMetrics',
+          {'path': customPath},
+        );
+        if (raw != null) {
+          return DeviceResourceSnapshot(
+            totalRamBytes: (raw['totalRamBytes'] as num?)?.toInt() ?? 0,
+            availableRamBytes: (raw['availableRamBytes'] as num?)?.toInt() ?? 0,
+            appMemoryBytes: (raw['appMemoryBytes'] as num?)?.toInt() ?? 0,
+            lowMemory: raw['lowMemory'] == true,
+            cpuUsagePercent: (raw['cpuUsagePercent'] as num?)?.toDouble(),
+            cpuArch: raw['cpuArch'] as String? ?? Platform.operatingSystem,
+            cpuCores: (raw['cpuCores'] as num?)?.toInt() ?? Platform.numberOfProcessors,
+            batteryLevel: (raw['batteryLevel'] as num?)?.toInt(),
+            batteryTempC: (raw['batteryTempC'] as num?)?.toDouble(),
+            thermalStatus: raw['thermalStatus'] as String? ?? 'Normal',
+            totalStorageBytes: (raw['totalStorageBytes'] as num?)?.toInt() ?? 0,
+            availableStorageBytes: (raw['availableStorageBytes'] as num?)?.toInt() ?? 0,
+            isVerified: true,
+          );
+        }
+      } catch (e) {
+        debugPrint('[StorageService] getDeviceResourceMetrics error: $e');
+      }
+    }
+
+    final storage = await getDeviceStorageInfo(customPath: customPath);
+    final rss = ProcessInfo.currentRss;
+
+    if (!kIsWeb && Platform.isWindows) {
+      try {
+        final proc = await Process.run(
+          'powershell',
+          [
+            '-NoProfile',
+            '-Command',
+            r'$os = Get-CimInstance Win32_OperatingSystem; "$($os.TotalVisibleMemorySize * 1024)|$($os.FreePhysicalMemory * 1024)"',
+          ],
+        );
+        if (proc.exitCode == 0) {
+          final parts = proc.stdout.toString().trim().split('|');
+          if (parts.length == 2) {
+            final total = int.tryParse(parts[0].trim()) ?? 0;
+            final avail = int.tryParse(parts[1].trim()) ?? 0;
+            return DeviceResourceSnapshot(
+              totalRamBytes: total,
+              availableRamBytes: avail,
+              appMemoryBytes: rss,
+              cpuArch: 'x86_64',
+              cpuCores: Platform.numberOfProcessors,
+              thermalStatus: 'Normal',
+              totalStorageBytes: storage.totalBytes,
+              availableStorageBytes: storage.availableBytes,
+              isVerified: total > 0,
+            );
+          }
+        }
+      } catch (_) {}
+    }
+
+    return DeviceResourceSnapshot(
+      totalRamBytes: 0,
+      availableRamBytes: 0,
+      appMemoryBytes: rss,
+      cpuArch: Platform.operatingSystem,
+      cpuCores: Platform.numberOfProcessors,
+      thermalStatus: 'Normal',
+      totalStorageBytes: storage.totalBytes,
+      availableStorageBytes: storage.availableBytes,
+      isVerified: storage.isVerified,
+    );
   }
 
   /// Calculates actual storage occupied by files inside the target directory

@@ -1,24 +1,34 @@
 package com.v2a.converter.v2a
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.PictureInPictureParams
+import android.app.RecoverableSecurityException
 import android.content.BroadcastReceiver
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.IntentSender
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.MediaRecorder
 import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Debug
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
 import android.os.StatFs
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -26,6 +36,7 @@ import android.util.Rational
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.documentfile.provider.DocumentFile
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -40,6 +51,9 @@ class MainActivity : AudioServiceActivity() {
         private const val REQ_SAF_PICK_DOCS = 9102
         private const val REQ_SAF_PICK_SUB = 9103
         private const val REQ_SAF_PICK_TREE = 9104
+        private const val REQ_DELETE_MEDIA = 9105
+        private const val REQ_MIC_PERM = 9106
+        private const val RECORDER_CHANNEL = "com.v2a.converter/recorder"
     }
 
     private val STORAGE_CHANNEL = "com.v2a.converter/storage"
@@ -56,8 +70,16 @@ class MainActivity : AudioServiceActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var pendingPermResult: MethodChannel.Result? = null
+    private var pendingMicPermResult: MethodChannel.Result? = null
+    private var activeRecorder: MediaRecorder? = null
+    private var activeRecordingPath: String? = null
+    private var isRecorderPaused: Boolean = false
     private var pendingSafResult: MethodChannel.Result? = null
     private var pendingSafRequestCode: Int = 0
+    private var pendingDeleteResult: MethodChannel.Result? = null
+    private var pendingDeleteUris: List<String> = emptyList()
+    private var lastCpuTotal: Long = 0L
+    private var lastCpuIdle: Long = 0L
 
     private val cancelBroadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -98,6 +120,16 @@ class MainActivity : AudioServiceActivity() {
             val cb = pendingPermResult
             pendingPermResult = null
             cb?.success(MediaStorageHelper.checkMediaPermissions(this))
+            return
+        }
+        if (requestCode == REQ_MIC_PERM) {
+            val cb = pendingMicPermResult
+            pendingMicPermResult = null
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            cb?.success(granted)
             return
         }
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -157,6 +189,18 @@ class MainActivity : AudioServiceActivity() {
                         cb?.success(null)
                     }
                 }
+            }
+            return
+        }
+        if (requestCode == REQ_DELETE_MEDIA) {
+            val cb = pendingDeleteResult
+            val uris = pendingDeleteUris
+            pendingDeleteResult = null
+            pendingDeleteUris = emptyList()
+            if (resultCode == Activity.RESULT_OK) {
+                cb?.success(mapOf("deleted" to uris, "failed" to emptyList<String>()))
+            } else {
+                cb?.success(mapOf("deleted" to emptyList<String>(), "failed" to uris))
             }
             return
         }
@@ -233,6 +277,95 @@ class MainActivity : AudioServiceActivity() {
                         }
                     } catch (_: Exception) {
                         result.success("Optimal")
+                    }
+                }
+                "getDeviceResourceMetrics" -> {
+                    try {
+                        val pathArg = call.argument<String>("path")
+                        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                        val memInfo = ActivityManager.MemoryInfo()
+                        am.getMemoryInfo(memInfo)
+
+                        val pssBytes = try {
+                            val pids = intArrayOf(Process.myPid())
+                            val infos = am.getProcessMemoryInfo(pids)
+                            if (infos.isNotEmpty()) infos[0].totalPss.toLong() * 1024L else 0L
+                        } catch (_: Exception) {
+                            0L
+                        }
+                        val appMemBytes = if (pssBytes > 0L) pssBytes else Debug.getNativeHeapAllocatedSize()
+
+                        val cpuPercent: Double? = try {
+                            val statLine = File("/proc/stat").bufferedReader().use { it.readLine() }
+                            if (statLine != null && statLine.startsWith("cpu ")) {
+                                val parts = statLine.trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
+                                if (parts.size >= 4) {
+                                    val idle = parts[3] + (parts.getOrNull(4) ?: 0L)
+                                    val total = parts.sum()
+                                    val pct = if (lastCpuTotal > 0L && total > lastCpuTotal) {
+                                        val dTotal = (total - lastCpuTotal).toDouble()
+                                        val dIdle = (idle - lastCpuIdle).coerceAtLeast(0L).toDouble()
+                                        (((dTotal - dIdle) / dTotal) * 100.0).coerceIn(0.0, 100.0)
+                                    } else null
+                                    lastCpuTotal = total
+                                    lastCpuIdle = idle
+                                    pct
+                                } else null
+                            } else null
+                        } catch (_: Exception) {
+                            null
+                        }
+
+                        val batteryIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+                        val batteryPct = if (level >= 0 && scale > 0) ((level * 100.0) / scale).toInt() else null
+                        val tempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
+                        val batteryTempC = if (tempTenths != Int.MIN_VALUE && tempTenths > -500 && tempTenths < 1500) {
+                            tempTenths / 10.0
+                        } else null
+
+                        val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                            when (pm.currentThermalStatus) {
+                                PowerManager.THERMAL_STATUS_NONE -> "Normal"
+                                PowerManager.THERMAL_STATUS_LIGHT -> "Warm"
+                                PowerManager.THERMAL_STATUS_MODERATE -> "Moderate"
+                                PowerManager.THERMAL_STATUS_SEVERE -> "Severe"
+                                PowerManager.THERMAL_STATUS_CRITICAL,
+                                PowerManager.THERMAL_STATUS_EMERGENCY,
+                                PowerManager.THERMAL_STATUS_SHUTDOWN -> "Critical"
+                                else -> "Normal"
+                            }
+                        } else "Normal"
+
+                        val targetPath = if (!pathArg.isNullOrEmpty() && File(pathArg).exists()) {
+                            File(pathArg)
+                        } else {
+                            Environment.getDataDirectory()
+                        }
+                        val stat = StatFs(targetPath.path)
+                        val totalStorage = stat.blockCountLong * stat.blockSizeLong
+                        val availStorage = stat.availableBlocksLong * stat.blockSizeLong
+
+                        result.success(
+                            mapOf(
+                                "totalRamBytes" to memInfo.totalMem,
+                                "availableRamBytes" to memInfo.availMem,
+                                "lowMemory" to memInfo.lowMemory,
+                                "appMemoryBytes" to appMemBytes,
+                                "cpuUsagePercent" to cpuPercent,
+                                "cpuArch" to (Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"),
+                                "cpuCores" to Runtime.getRuntime().availableProcessors(),
+                                "batteryLevel" to batteryPct,
+                                "batteryTempC" to batteryTempC,
+                                "thermalStatus" to thermal,
+                                "totalStorageBytes" to totalStorage,
+                                "availableStorageBytes" to availStorage
+                            )
+                        )
+                    } catch (e: Exception) {
+                        result.error("METRICS_ERROR", e.message, null)
                     }
                 }
                 "scanMediaFile" -> {
@@ -534,6 +667,92 @@ class MainActivity : AudioServiceActivity() {
                         mainHandler.post { result.success(ok) }
                     }
                 }
+                "deleteMediaUris" -> {
+                    val refs = call.argument<List<String>>("uris") ?: emptyList()
+                    if (refs.isEmpty()) {
+                        result.success(mapOf("deleted" to emptyList<String>(), "failed" to emptyList<String>()))
+                        return@setMethodCallHandler
+                    }
+                    val deleted = mutableListOf<String>()
+                    val failed = mutableListOf<String>()
+                    val mediaStorePending = mutableListOf<Uri>()
+                    val mediaStoreRefs = mutableListOf<String>()
+
+                    for (ref in refs) {
+                        if (!ref.startsWith("content://")) {
+                            try {
+                                val f = File(ref)
+                                val ok = !f.exists() || f.delete()
+                                if (ok) deleted.add(ref) else failed.add(ref)
+                            } catch (_: Exception) {
+                                failed.add(ref)
+                            }
+                            continue
+                        }
+                        val u = Uri.parse(ref)
+                        val isMediaStore = u.authority == MediaStore.AUTHORITY
+                        if (isMediaStore && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            mediaStorePending.add(u)
+                            mediaStoreRefs.add(ref)
+                        } else {
+                            try {
+                                val doc = DocumentFile.fromSingleUri(this, u)
+                                val ok = if (doc != null && DocumentsContract.isDocumentUri(this, u)) {
+                                    doc.delete()
+                                } else {
+                                    contentResolver.delete(u, null, null) > 0
+                                }
+                                if (ok) deleted.add(ref) else failed.add(ref)
+                            } catch (sec: SecurityException) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && sec is RecoverableSecurityException) {
+                                    mediaStorePending.add(u)
+                                    mediaStoreRefs.add(ref)
+                                } else {
+                                    failed.add(ref)
+                                }
+                            } catch (_: Exception) {
+                                failed.add(ref)
+                            }
+                        }
+                    }
+
+                    if (mediaStorePending.isNotEmpty()) {
+                        if (pendingDeleteResult != null) {
+                            failed.addAll(mediaStoreRefs)
+                            result.success(mapOf("deleted" to deleted, "failed" to failed))
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                val pi = MediaStore.createDeleteRequest(contentResolver, mediaStorePending)
+                                pendingDeleteResult = result
+                                pendingDeleteUris = mediaStoreRefs
+                                startIntentSenderForResult(pi.intentSender, REQ_DELETE_MEDIA, null, 0, 0, 0)
+                                return@setMethodCallHandler
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                // API 29 RecoverableSecurityException fallback for first URI
+                                try {
+                                    contentResolver.delete(mediaStorePending.first(), null, null)
+                                    deleted.addAll(mediaStoreRefs)
+                                } catch (rse: RecoverableSecurityException) {
+                                    pendingDeleteResult = result
+                                    pendingDeleteUris = mediaStoreRefs
+                                    startIntentSenderForResult(
+                                        rse.userAction.actionIntent.intentSender,
+                                        REQ_DELETE_MEDIA,
+                                        null, 0, 0, 0
+                                    )
+                                    return@setMethodCallHandler
+                                }
+                            }
+                        } catch (_: IntentSender.SendIntentException) {
+                            failed.addAll(mediaStoreRefs)
+                        } catch (_: Exception) {
+                            failed.addAll(mediaStoreRefs)
+                        }
+                    }
+                    result.success(mapOf("deleted" to deleted, "failed" to failed))
+                }
                 "isPipSupported" -> {
                     val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                         packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
@@ -677,6 +896,149 @@ class MainActivity : AudioServiceActivity() {
                     } catch (e: Exception) {
                         result.error("URL_ERROR", e.message, null)
                     }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, RECORDER_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "hasMicPermission" -> {
+                    val granted = ContextCompat.checkSelfPermission(
+                        this,
+                        android.Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    result.success(granted)
+                }
+                "requestMicPermission" -> {
+                    val granted = ContextCompat.checkSelfPermission(
+                        this,
+                        android.Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        result.success(true)
+                    } else {
+                        pendingMicPermResult = result
+                        ActivityCompat.requestPermissions(
+                            this,
+                            arrayOf(android.Manifest.permission.RECORD_AUDIO),
+                            REQ_MIC_PERM
+                        )
+                    }
+                }
+                "getMicInfo" -> {
+                    try {
+                        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                        val inputs = am.getDevices(AudioManager.GET_DEVICES_INPUTS)
+                        val names = inputs.map { d ->
+                            val label = d.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Device Mic"
+                            "$label (${d.type})"
+                        }.distinct()
+                        val sampleRates = inputs.flatMap { it.sampleRates.toList() }.distinct().sorted()
+                        result.success(mapOf(
+                            "inputs" to names,
+                            "sampleRates" to sampleRates,
+                            "hasMic" to packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE),
+                        ))
+                    } catch (e: Exception) {
+                        result.success(mapOf("inputs" to emptyList<String>(), "sampleRates" to emptyList<Int>(), "hasMic" to true))
+                    }
+                }
+                "startRecording" -> {
+                    val granted = ContextCompat.checkSelfPermission(
+                        this,
+                        android.Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!granted) {
+                        result.error("NO_MIC_PERM", "Microphone permission required", null)
+                        return@setMethodCallHandler
+                    }
+                    val outPath = call.argument<String>("outputPath")
+                    val sampleRate = call.argument<Int>("sampleRate") ?: 48000
+                    val bitrate = call.argument<Int>("bitrateBps") ?: 192000
+                    val channels = call.argument<Int>("channels") ?: 1
+                    val voiceRecognition = call.argument<Boolean>("noiseSuppression") ?: false
+                    if (outPath.isNullOrBlank()) {
+                        result.error("INVALID_PATH", "outputPath is required", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        activeRecorder?.release()
+                        val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            MediaRecorder(this)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            MediaRecorder()
+                        }
+                        rec.setAudioSource(
+                            if (voiceRecognition) MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                            else MediaRecorder.AudioSource.MIC
+                        )
+                        rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                        rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                        rec.setAudioSamplingRate(sampleRate)
+                        rec.setAudioEncodingBitRate(bitrate)
+                        rec.setAudioChannels(channels.coerceIn(1, 2))
+                        rec.setOutputFile(outPath)
+                        rec.prepare()
+                        rec.start()
+                        activeRecorder = rec
+                        activeRecordingPath = outPath
+                        isRecorderPaused = false
+                        result.success(true)
+                    } catch (e: Exception) {
+                        activeRecorder?.release()
+                        activeRecorder = null
+                        result.error("REC_START_ERR", e.message, null)
+                    }
+                }
+                "pauseRecording" -> {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activeRecorder != null && !isRecorderPaused) {
+                            activeRecorder?.pause()
+                            isRecorderPaused = true
+                        }
+                        result.success(isRecorderPaused)
+                    } catch (e: Exception) {
+                        result.error("REC_PAUSE_ERR", e.message, null)
+                    }
+                }
+                "resumeRecording" -> {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activeRecorder != null && isRecorderPaused) {
+                            activeRecorder?.resume()
+                            isRecorderPaused = false
+                        }
+                        result.success(!isRecorderPaused)
+                    } catch (e: Exception) {
+                        result.error("REC_RESUME_ERR", e.message, null)
+                    }
+                }
+                "stopRecording" -> {
+                    val rec = activeRecorder
+                    val path = activeRecordingPath
+                    activeRecorder = null
+                    activeRecordingPath = null
+                    isRecorderPaused = false
+                    if (rec == null) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        rec.stop()
+                    } catch (_: Exception) {}
+                    try {
+                        rec.release()
+                    } catch (_: Exception) {}
+                    result.success(path)
+                }
+                "getAmplitude" -> {
+                    val amp = try {
+                        activeRecorder?.maxAmplitude ?: 0
+                    } catch (_: Exception) {
+                        0
+                    }
+                    result.success(amp)
                 }
                 else -> result.notImplemented()
             }

@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../models/conversion_config.dart';
 import '../services/job_queue_service.dart';
 import 'active_jobs_screen.dart';
 import 'studio_convert_tab.dart';
 import 'studio_screen.dart';
+import 'tools_catalogue_tab.dart';
 
-enum ToolsSubMode { convert, queue }
+enum ToolsSubMode { convert, queue, catalogue }
 
 /// Unified Tools workspace covering Video-to-Audio, Audio Processing,
 /// Format Conversion, Trimmer shortcut, and Batch Conversion Queue.
@@ -40,7 +40,7 @@ class ToolsSectionScreenState extends State<ToolsSectionScreen> {
   }
 
   bool handleBack() {
-    if (_mode == ToolsSubMode.queue) {
+    if (_mode != ToolsSubMode.convert) {
       setState(() => _mode = ToolsSubMode.convert);
       return true;
     }
@@ -71,61 +71,20 @@ class ToolsSectionScreenState extends State<ToolsSectionScreen> {
                       value: ToolsSubMode.queue,
                       icon: const Icon(Icons.playlist_play_rounded, size: 17),
                       label: Text(
-                        activeCount > 0 ? 'Batch Queue ($activeCount)' : 'Batch Queue',
+                        activeCount > 0 ? 'Queue ($activeCount)' : 'Queue',
                         style: const TextStyle(fontSize: 12),
                       ),
+                    ),
+                    const ButtonSegment(
+                      value: ToolsSubMode.catalogue,
+                      icon: Icon(Icons.apps_rounded, size: 17),
+                      label: Text('Catalogue', style: TextStyle(fontSize: 12)),
                     ),
                   ],
                   selected: {_mode},
                   onSelectionChanged: (sel) => setState(() => _mode = sel.first),
                 ),
               ),
-            ],
-          ),
-        ),
-        SizedBox(
-          height: 40,
-          child: ListView(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            scrollDirection: Axis.horizontal,
-            children: [
-              ActionChip(
-                avatar: const Icon(Icons.audiotrack_rounded, size: 15),
-                label: const Text('Video-to-Audio', style: TextStyle(fontSize: 11)),
-                onPressed: () => openConvertRequest(
-                  StudioLaunchRequest(
-                    requestId: DateTime.now().microsecondsSinceEpoch,
-                    mode: StudioSubMode.convert,
-                    preset: ConversionPreset.fastestCompatible,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              ActionChip(
-                avatar: const Icon(Icons.content_cut_rounded, size: 15),
-                label: const Text('Audio Trimmer', style: TextStyle(fontSize: 11)),
-                onPressed: () => widget.onOpenTrimmer?.call(null),
-              ),
-              const SizedBox(width: 8),
-              ActionChip(
-                avatar: const Icon(Icons.equalizer_rounded, size: 15),
-                label: const Text('Format & EQ Convert', style: TextStyle(fontSize: 11)),
-                onPressed: () => openConvertRequest(
-                  StudioLaunchRequest(
-                    requestId: DateTime.now().microsecondsSinceEpoch,
-                    mode: StudioSubMode.convert,
-                    format: AudioFormat.flac,
-                  ),
-                ),
-              ),
-              if (widget.onOpenMetadata != null) ...[
-                const SizedBox(width: 8),
-                ActionChip(
-                  avatar: const Icon(Icons.sell_outlined, size: 15),
-                  label: const Text('Tag Editor', style: TextStyle(fontSize: 11)),
-                  onPressed: widget.onOpenMetadata,
-                ),
-              ],
             ],
           ),
         ),
@@ -140,6 +99,12 @@ class ToolsSectionScreenState extends State<ToolsSectionScreen> {
                 onOpenInEditor: (path) => widget.onOpenTrimmer?.call(path),
               ),
               const ActiveJobsScreen(embeddedInShell: true),
+              ToolsCatalogueTab(
+                onLaunchConvert: openConvertRequest,
+                onOpenQueue: openQueue,
+                onOpenTrimmer: widget.onOpenTrimmer,
+                onOpenMetadata: widget.onOpenMetadata,
+              ),
             ],
           ),
         ),

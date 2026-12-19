@@ -138,7 +138,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('SettingsScreen and GitHubUpdateCard display 2.0.1+201, MIT License, margacis2/v2a and no removed developer attribution', (tester) async {
+    testWidgets('SettingsScreen and GitHubUpdateCard display 2.0.2+202, MIT License, margacis2/v2a and no removed developer attribution', (tester) async {
       tester.view.physicalSize = const Size(320, 680);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -151,7 +151,7 @@ void main() {
       await tester.scrollUntilVisible(find.text('MIT License'), 150);
       expect(find.text('MIT License'), findsOneWidget);
       expect(find.text('margacis2/v2a'), findsOneWidget);
-      expect(find.textContaining('2.0.1'), findsWidgets);
+      expect(find.textContaining('2.0.2'), findsWidgets);
       expect(find.textContaining('TAMILSELVAN'), findsNothing);
       expect(tester.takeException(), isNull);
     });

@@ -13,6 +13,7 @@ import 'desktop_media_engine.dart';
 import 'media_metadata_service.dart';
 import 'media_repository.dart';
 import 'media_storage_bridge.dart';
+import 'native_bridge_ffi.dart';
 import 'notification_service.dart';
 import 'output_manager.dart';
 import 'storage_service.dart';
@@ -37,6 +38,9 @@ class JobQueueService extends ChangeNotifier {
 
   int _maxConcurrency = 1;
   int get maxConcurrency => _maxConcurrency;
+  int _nativeSchedulerHandle = 0;
+  ResourcePolicyResult? _lastPolicy;
+  ResourcePolicyResult? get lastPolicy => _lastPolicy;
   bool _isQueuePaused = false;
   bool get isQueuePaused => _isQueuePaused;
   bool _isInitialized = false;
@@ -108,10 +112,36 @@ class JobQueueService extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getInt(_keyMaxConcurrency);
+      final profileIdx = prefs.getInt('v2a_resource_profile') ?? 0;
+      final requestedProfile = profileIdx == 0 ? -1 : (profileIdx - 1);
+      final snap = await StorageService().getDeviceResourceSnapshot();
+      final totalMb = snap.totalRamBytes ~/ (1024 * 1024);
+      final availMb = snap.availableRamBytes ~/ (1024 * 1024);
+      final thermalCode = switch (snap.thermalStatus.toLowerCase()) {
+        'light' => 1,
+        'moderate' => 2,
+        'severe' || 'critical' => 3,
+        _ => 0,
+      };
+      final policy = NativeBridgeFfi().computeResourcePolicy(
+        totalRamMb: totalMb > 0 ? totalMb : 4096,
+        availRamMb: availMb > 0 ? availMb : 2048,
+        thermalCode: thermalCode,
+        requestedProfile: requestedProfile,
+      );
+      _lastPolicy = policy;
+      if (_nativeSchedulerHandle == 0) {
+        _nativeSchedulerHandle = NativeBridgeFfi().createScheduler(
+          maxConcurrency: policy.maxConcurrency,
+          profileCode: policy.profileCode,
+        );
+      }
       if (saved != null) {
         _maxConcurrency = saved.clamp(1, 4);
         return;
       }
+      _maxConcurrency = policy.maxConcurrency;
+      return;
     } catch (_) {}
 
     final cores = Platform.numberOfProcessors;
@@ -373,11 +403,39 @@ class JobQueueService extends ChangeNotifier {
 
     // Thermal throttling safety check on Android
     int effectiveConcurrency = _maxConcurrency;
-    if (!kIsWeb && Platform.isAndroid && effectiveConcurrency > 1) {
-      final thermal = await StorageService().getThermalStatus();
-      if (thermal == 'Severe' || thermal == 'Critical' || thermal == 'Moderate') {
-        effectiveConcurrency = 1;
-      }
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final profileIdx = prefs.getInt('v2a_resource_profile') ?? 0;
+        final requestedProfile = profileIdx == 0 ? -1 : (profileIdx - 1);
+        final snap = await StorageService().getDeviceResourceSnapshot();
+        final totalMb = snap.totalRamBytes ~/ (1024 * 1024);
+        final availMb = snap.availableRamBytes ~/ (1024 * 1024);
+        final thermalCode = switch (snap.thermalStatus.toLowerCase()) {
+          'light' => 1,
+          'moderate' => 2,
+          'severe' || 'critical' => 3,
+          _ => 0,
+        };
+        final policy = NativeBridgeFfi().computeResourcePolicy(
+          totalRamMb: totalMb > 0 ? totalMb : 4096,
+          availRamMb: availMb > 0 ? availMb : 2048,
+          thermalCode: thermalCode,
+          requestedProfile: requestedProfile,
+        );
+        _lastPolicy = policy;
+        if (effectiveConcurrency > policy.maxConcurrency) {
+          effectiveConcurrency = policy.maxConcurrency;
+        }
+        if (_nativeSchedulerHandle != 0) {
+          NativeBridgeFfi().setSchedulerLimits(
+            _nativeSchedulerHandle,
+            maxConcurrency: effectiveConcurrency,
+            profileCode: policy.profileCode,
+            thermalLevel: thermalCode,
+          );
+        }
+      } catch (_) {}
     }
 
     while (_runningJobIds.length < effectiveConcurrency && !_isQueuePaused) {
@@ -390,6 +448,19 @@ class JobQueueService extends ChangeNotifier {
       if (nextIndex == -1) break;
 
       final jobToRun = _jobs[nextIndex];
+      if (_nativeSchedulerHandle != 0) {
+        NativeBridgeFfi().enqueueSchedulerJob(
+          _nativeSchedulerHandle,
+          jobToRun.id,
+          1,
+          jobToRun.sourceSizeBytes,
+        );
+        NativeBridgeFfi().markSchedulerJobState(
+          _nativeSchedulerHandle,
+          jobToRun.id,
+          1,
+        );
+      }
       _runningJobIds.add(jobToRun.id);
       _updateAndroidForegroundService();
       unawaited(_executeSingleJob(jobToRun.id));

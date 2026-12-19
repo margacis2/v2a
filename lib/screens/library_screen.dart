@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
@@ -42,24 +43,37 @@ class LibraryScreenState extends State<LibraryScreen> {
   List<DuplicateAudioGroup> _duplicates = [];
 
   bool _isLoading = true;
+  bool _isRefreshing = false;
+  bool _isScanningDuplicates = false;
+  String? _loadError;
+  int _displayLimit = 60;
+  int _lastRepoAudioCount = -1;
   String? _selectedFormat;
   LibrarySortOption _sortBy = LibrarySortOption.dateNewest;
   bool _multiSelect = false;
   final Set<String> _selectedPaths = {};
+  Timer? _repoDebounce;
   late final VoidCallback _repoListener;
 
   @override
   void initState() {
     super.initState();
     _repoListener = () {
-      if (mounted) _refreshLibrary();
+      if (!mounted) return;
+      final audioCount = MediaRepository().audios.length;
+      if (audioCount == _lastRepoAudioCount && _allItems.isNotEmpty) return;
+      _repoDebounce?.cancel();
+      _repoDebounce = Timer(const Duration(milliseconds: 250), () {
+        if (mounted) _refreshLibrary(computeDuplicates: false);
+      });
     };
     MediaRepository().addListener(_repoListener);
-    _refreshLibrary();
+    _refreshLibrary(computeDuplicates: false);
   }
 
   @override
   void dispose() {
+    _repoDebounce?.cancel();
     MediaRepository().removeListener(_repoListener);
     _searchController.dispose();
     super.dispose();
@@ -88,18 +102,62 @@ class LibraryScreenState extends State<LibraryScreen> {
     return false;
   }
 
-  Future<void> _refreshLibrary({bool probeAll = false}) async {
-    setState(() => _isLoading = true);
-    final items = await _library.loadLibrary(probeDetails: probeAll);
-    final playlists = await _db.getPlaylists();
-    final dupes = await _library.findDuplicates(items);
-    if (!mounted) return;
-    setState(() {
-      _allItems = items;
-      _playlists = playlists;
-      _duplicates = dupes;
-      _isLoading = false;
-    });
+  Future<void> _refreshLibrary({
+    bool probeAll = false,
+    bool computeDuplicates = false,
+  }) async {
+    if (_isRefreshing) return;
+    _isRefreshing = true;
+    if (mounted && _allItems.isEmpty) {
+      setState(() {
+        _isLoading = true;
+        _loadError = null;
+      });
+    }
+
+    try {
+      final items = await _library.loadLibrary(probeDetails: probeAll);
+      final playlists = await _db.getPlaylists();
+      _lastRepoAudioCount = MediaRepository().audios.length;
+      if (!mounted) return;
+      setState(() {
+        _allItems = items;
+        _playlists = playlists;
+        _isLoading = false;
+        _loadError = null;
+      });
+
+      if (computeDuplicates || _subMode == _LibraryTabMode.duplicates) {
+        await _scanDuplicatesAsync();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _loadError = 'Failed to load audio library: $e';
+      });
+    } finally {
+      _isRefreshing = false;
+      if (mounted && _isLoading) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  Future<void> _scanDuplicatesAsync() async {
+    if (_isScanningDuplicates || _allItems.isEmpty) return;
+    setState(() => _isScanningDuplicates = true);
+    try {
+      final dupes = await _library.findDuplicates(_allItems);
+      if (mounted) {
+        setState(() => _duplicates = dupes);
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) {
+        setState(() => _isScanningDuplicates = false);
+      }
+    }
   }
 
   List<AudioLibraryItem> _filteredItems() {
@@ -139,9 +197,7 @@ class LibraryScreenState extends State<LibraryScreen> {
       initialIndex: idx >= 0 ? idx : 0,
     );
     if (ok && mounted) {
-      Navigator.of(context).push(
-        AppTransitions.slideFadeRoute(AudioPlayerScreen(filePath: item.filePath)),
-      );
+      await AudioPlayerScreen.open(context, filePath: item.filePath);
       _refreshLibrary();
     }
   }
@@ -321,29 +377,48 @@ class LibraryScreenState extends State<LibraryScreen> {
   Future<void> _deleteBulkSelected() async {
     final targets = _allItems.where((i) => _selectedPaths.contains(i.filePath)).toList();
     if (targets.isEmpty) return;
+    bool deleteDisk = true;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Delete Audio Files?'),
-        content: Text('Permanently delete ${targets.length} selected file(s) from disk?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Theme.of(ctx).colorScheme.error),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Remove Audio Files?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Selected ${targets.length} audio file(s).'),
+              const SizedBox(height: 10),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: deleteDisk,
+                onChanged: (v) => setDialogState(() => deleteDisk = v ?? true),
+                title: const Text('Delete physical media files from device'),
+                subtitle: const Text('Uncheck to remove from V2A Library index only'),
+              ),
+            ],
           ),
-        ],
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: deleteDisk ? Theme.of(ctx).colorScheme.error : null,
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(deleteDisk ? 'Delete Files' : 'Remove from Library'),
+            ),
+          ],
+        ),
       ),
     );
     if (confirmed == true) {
-      await _library.deleteItemsBulk(targets);
+      await _library.deleteItemsBulk(targets, deleteFilesFromDisk: deleteDisk);
       if (mounted) {
         setState(() {
           _selectedPaths.clear();
           _multiSelect = false;
         });
-        await _refreshLibrary();
+        await _refreshLibrary(computeDuplicates: false);
       }
     }
   }
@@ -384,7 +459,12 @@ class LibraryScreenState extends State<LibraryScreen> {
               ),
             ],
             selected: {_subMode},
-            onSelectionChanged: (s) => setState(() => _subMode = s.first),
+            onSelectionChanged: (s) {
+              setState(() => _subMode = s.first);
+              if (s.first == _LibraryTabMode.duplicates) {
+                _scanDuplicatesAsync();
+              }
+            },
           ),
         ),
 
@@ -497,27 +577,103 @@ class LibraryScreenState extends State<LibraryScreen> {
                 ],
               ),
             ),
-          if (_multiSelect && _selectedPaths.isNotEmpty)
+          if (_multiSelect)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
               child: Row(
                 children: [
                   Text('${_selectedPaths.length} selected', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
-                  const Spacer(),
-                  FilledButton.tonalIcon(
-                    onPressed: _deleteBulkSelected,
-                    icon: const Icon(Icons.delete_outline, size: 16),
-                    label: const Text('Bulk Delete'),
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: () {
+                      setState(() {
+                        if (_selectedPaths.length == items.length && items.isNotEmpty) {
+                          _selectedPaths.clear();
+                        } else {
+                          _selectedPaths
+                            ..clear()
+                            ..addAll(items.map((e) => e.filePath));
+                        }
+                      });
+                    },
+                    child: Text(
+                      _selectedPaths.length == items.length && items.isNotEmpty ? 'Clear' : 'Select All',
+                      style: const TextStyle(fontSize: 11),
+                    ),
                   ),
+                  const Spacer(),
+                  if (_selectedPaths.isNotEmpty)
+                    FilledButton.tonalIcon(
+                      onPressed: _deleteBulkSelected,
+                      icon: const Icon(Icons.delete_outline, size: 16),
+                      label: const Text('Delete'),
+                    ),
                 ],
               ),
             ),
         ],
 
+        ListenableBuilder(
+          listenable: MediaRepository(),
+          builder: (context, _) {
+            final repo = MediaRepository();
+            if (!repo.isScanning && repo.loadState != MediaLibraryLoadState.error) {
+              return const SizedBox.shrink();
+            }
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Row(
+                children: [
+                  if (repo.isScanning)
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  if (repo.isScanning) const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      repo.isScanning
+                          ? repo.loadState.label
+                          : (repo.lastScanError ?? 'Library scan notice'),
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: repo.loadState == MediaLibraryLoadState.error
+                            ? theme.colorScheme.error
+                            : theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+
         Expanded(
-          child: _isLoading
+          child: _isLoading && _allItems.isEmpty
               ? const Center(child: CircularProgressIndicator())
-              : _buildTabContent(theme, items),
+              : (_loadError != null && _allItems.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.error_outline_rounded, size: 42, color: theme.colorScheme.error),
+                            const SizedBox(height: 8),
+                            Text(_loadError!, textAlign: TextAlign.center),
+                            const SizedBox(height: 12),
+                            FilledButton.tonalIcon(
+                              onPressed: () => _refreshLibrary(),
+                              icon: const Icon(Icons.refresh_rounded),
+                              label: const Text('Retry'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : _buildTabContent(theme, items)),
         ),
       ],
     );
@@ -540,21 +696,57 @@ class LibraryScreenState extends State<LibraryScreen> {
           return Center(
             child: Padding(
               padding: const EdgeInsets.all(24),
-              child: Text(
-                _subMode == _LibraryTabMode.recent
-                    ? 'No recently played tracks yet.'
-                    : 'Your converted audio library is empty.',
-                style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.music_off_rounded, size: 46, color: theme.colorScheme.onSurfaceVariant),
+                  const SizedBox(height: 10),
+                  Text(
+                    _subMode == _LibraryTabMode.recent
+                        ? 'No recently played tracks yet.'
+                        : 'Your audio library is empty.',
+                    style: TextStyle(color: theme.colorScheme.onSurfaceVariant, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.tonalIcon(
+                    onPressed: () async {
+                      final imported = await MediaRepository().importViaSaf(
+                        allowMultiple: true,
+                        mimeTypes: const ['audio/*'],
+                      );
+                      if (imported.isNotEmpty) {
+                        await _refreshLibrary();
+                      }
+                    },
+                    icon: const Icon(Icons.file_open_outlined, size: 18),
+                    label: const Text('Import Audio (SAF)'),
+                  ),
+                ],
               ),
             ),
           );
         }
+        final visibleCount = items.length > _displayLimit ? _displayLimit : items.length;
         return RefreshIndicator(
-          onRefresh: _refreshLibrary,
+          onRefresh: () async {
+            await MediaRepository().syncDeviceAndOutputLibraries(forceRestart: true);
+            await _refreshLibrary();
+          },
           child: ListView.builder(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 36),
-            itemCount: items.length,
+            itemCount: visibleCount + (items.length > visibleCount ? 1 : 0),
             itemBuilder: (ctx, idx) {
+              if (idx >= visibleCount) {
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Center(
+                    child: OutlinedButton(
+                      onPressed: () => setState(() => _displayLimit += 60),
+                      child: Text('Load More (${items.length - visibleCount} remaining)'),
+                    ),
+                  ),
+                );
+              }
               final item = items[idx];
               return Card(
                 elevation: 0,

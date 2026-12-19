@@ -36,10 +36,10 @@ void main() {
   });
 
   group('V2A 2.0.1 Identity & MediaAsset Architecture', () {
-    test('AppInfo reports 2.0.1+201 and official repository', () {
-      expect(AppInfo.version, equals('2.0.1'));
-      expect(AppInfo.buildNumber, equals(201));
-      expect(AppInfo.fullVersion, equals('2.0.1+201'));
+    test('AppInfo reports 2.0.2+202 and official repository', () {
+      expect(AppInfo.version, equals('2.0.2'));
+      expect(AppInfo.buildNumber, equals(202));
+      expect(AppInfo.fullVersion, equals('2.0.2+202'));
       expect(AppInfo.androidApplicationId, equals('com.v2a.converter.v2a'));
       expect(AppInfo.githubRepoUrl, equals('https://github.com/margacis2/v2a'));
     });

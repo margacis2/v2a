@@ -10,6 +10,26 @@ import 'media_metadata_service.dart';
 import 'media_storage_bridge.dart';
 import 'output_manager.dart';
 
+enum MediaLibraryLoadState {
+  initializing('Initializing library...'),
+  scanning('Scanning device media...'),
+  indexing('Indexing library...'),
+  ready('Ready'),
+  empty('No media found'),
+  error('Library error'),
+  permissionRequired('Media permission required'),
+  partialResults('Partial results available');
+
+  final String label;
+  const MediaLibraryLoadState(this.label);
+}
+
+enum DeleteScope {
+  queueOnly,
+  libraryIndexOnly,
+  physicalFile,
+}
+
 enum MediaLibrarySort {
   modifiedDesc('Newest First'),
   modifiedAsc('Oldest First'),
@@ -41,6 +61,11 @@ class MediaRepository extends ChangeNotifier {
 
   bool _isScanning = false;
   bool get isScanning => _isScanning;
+
+  MediaLibraryLoadState _loadState = MediaLibraryLoadState.initializing;
+  MediaLibraryLoadState get loadState => _loadState;
+
+  int _scanEpoch = 0;
 
   String? _lastScanError;
   String? get lastScanError => _lastScanError;
@@ -102,6 +127,7 @@ class MediaRepository extends ChangeNotifier {
 
   Future<void> init({bool autoScanIfPermitted = true}) async {
     if (_initialized) return;
+    _loadState = MediaLibraryLoadState.initializing;
     _assets = await _db.queryMediaAssets();
     final sel = await _db.loadSharedSelection();
     _activeAssetId = sel.activeAssetId;
@@ -109,14 +135,40 @@ class MediaRepository extends ChangeNotifier {
       ..clear()
       ..addAll(sel.selectedIds);
     await refreshPermissionStatus();
+    if (_assets.isNotEmpty) {
+      _loadState = _permissionStatus.hasAnyMediaAccess
+          ? MediaLibraryLoadState.partialResults
+          : MediaLibraryLoadState.ready;
+    } else if (!kIsWeb && Platform.isAndroid && !_permissionStatus.hasAnyMediaAccess) {
+      _loadState = MediaLibraryLoadState.permissionRequired;
+    } else {
+      _loadState = MediaLibraryLoadState.empty;
+    }
     _initialized = true;
     notifyListeners();
 
     if (autoScanIfPermitted && _permissionStatus.hasAnyMediaAccess) {
       unawaited(syncDeviceAndOutputLibraries());
     } else {
-      unawaited(_scanLocalOutputsAndHistory());
+      unawaited(_scanLocalOutputsAndHistoryAndRefresh());
     }
+  }
+
+  Future<void> _scanLocalOutputsAndHistoryAndRefresh() async {
+    final dismissed = await _db.getDismissedKeys();
+    await _scanLocalOutputsAndHistory(dismissed: dismissed);
+    _assets = await _db.queryMediaAssets();
+    if (_folders.isEmpty) {
+      _folders = _computeDerivedFolders(_assets);
+    }
+    if (_assets.isEmpty) {
+      _loadState = (!kIsWeb && Platform.isAndroid && !_permissionStatus.hasAnyMediaAccess)
+          ? MediaLibraryLoadState.permissionRequired
+          : MediaLibraryLoadState.empty;
+    } else {
+      _loadState = MediaLibraryLoadState.ready;
+    }
+    notifyListeners();
   }
 
   Future<MediaPermissionStatus> refreshPermissionStatus() async {
@@ -140,20 +192,52 @@ class MediaRepository extends ChangeNotifier {
 
   Future<void> openPermissionSettings() => _bridge.openAppSettings();
 
+  /// Cancels any active scan epoch so obsolete scans stop yielding stale data.
+  void cancelActiveScan() {
+    _scanEpoch++;
+    if (_isScanning) {
+      _isScanning = false;
+      notifyListeners();
+    }
+  }
+
   /// Synchronizes device MediaStore (when permitted), local V2A outputs, and completed SQLite jobs.
-  Future<void> syncDeviceAndOutputLibraries({bool validateExisting = false}) async {
-    if (_isScanning) return;
+  Future<void> syncDeviceAndOutputLibraries({
+    bool validateExisting = false,
+    bool forceRestart = false,
+  }) async {
+    if (_isScanning && !forceRestart) return;
+    final myEpoch = ++_scanEpoch;
     _isScanning = true;
     _lastScanError = null;
+    _loadState = _assets.isNotEmpty
+        ? MediaLibraryLoadState.partialResults
+        : MediaLibraryLoadState.scanning;
     notifyListeners();
 
     try {
       await refreshPermissionStatus();
+      if (_scanEpoch != myEpoch) return;
+
+      final dismissed = await _db.getDismissedKeys();
+      if (_scanEpoch != myEpoch) return;
+
       if (!kIsWeb && Platform.isAndroid && _permissionStatus.hasAnyMediaAccess) {
-        await _scanMediaStorePaginated();
+        await _scanMediaStorePaginated(
+          dismissed: dismissed,
+          scanEpoch: myEpoch,
+        );
+        if (_scanEpoch != myEpoch) return;
         _folders = await _bridge.queryMediaFolders();
       }
-      await _scanLocalOutputsAndHistory();
+
+      if (_scanEpoch != myEpoch) return;
+      _loadState = MediaLibraryLoadState.indexing;
+      notifyListeners();
+
+      await _scanLocalOutputsAndHistory(dismissed: dismissed);
+      if (_scanEpoch != myEpoch) return;
+
       if (validateExisting) {
         await revalidateAllAvailability();
       }
@@ -161,67 +245,109 @@ class MediaRepository extends ChangeNotifier {
       if (_folders.isEmpty) {
         _folders = _computeDerivedFolders(_assets);
       }
+
+      if (_assets.isEmpty) {
+        _loadState = (!kIsWeb && Platform.isAndroid && !_permissionStatus.hasAnyMediaAccess)
+            ? MediaLibraryLoadState.permissionRequired
+            : MediaLibraryLoadState.empty;
+      } else {
+        _loadState = MediaLibraryLoadState.ready;
+      }
     } catch (e) {
       _lastScanError = 'Scan error: $e';
+      _loadState = MediaLibraryLoadState.error;
       debugPrint('[MediaRepository] Scan error: $e');
     } finally {
-      _isScanning = false;
+      if (_scanEpoch == myEpoch) {
+        _isScanning = false;
+      }
       notifyListeners();
     }
   }
 
-  Future<void> _scanMediaStorePaginated() async {
+  Future<void> _scanMediaStorePaginated({
+    Set<String> dismissed = const {},
+    required int scanEpoch,
+  }) async {
     const int pageSize = 120;
     final existingById = {for (final a in _assets) a.id: a};
+    final existingByPath = <String, MediaAsset>{};
+    for (final a in _assets) {
+      if (a.filePath != null && a.filePath!.isNotEmpty) {
+        existingByPath[p.normalize(a.filePath!)] = a;
+      }
+    }
     final batchUpsert = <MediaAsset>[];
 
     for (final cat in ['video', 'audio']) {
+      if (_scanEpoch != scanEpoch) return;
       if (cat == 'video' && !_permissionStatus.hasAnyVisualAccess) continue;
       if (cat == 'audio' && !_permissionStatus.audioGranted) continue;
 
       int offset = 0;
       while (true) {
+        if (_scanEpoch != scanEpoch) return;
         final rows = await _bridge.queryMediaStore(
           category: cat,
           offset: offset,
           limit: pageSize,
         );
-        if (rows.isEmpty) break;
+        if (rows.isEmpty || _scanEpoch != scanEpoch) break;
 
         for (final row in rows) {
-          final mapped = _assetFromMediaStoreRow(row, existingById);
-          if (mapped != null) batchUpsert.add(mapped);
+          final uri = row['contentUri'] as String? ?? '';
+          final fp = row['filePath'] as String?;
+          final normFp = (fp != null && fp.isNotEmpty) ? p.normalize(fp) : null;
+          if (dismissed.contains(uri) || (normFp != null && dismissed.contains(normFp))) {
+            continue;
+          }
+          final mapped = _assetFromMediaStoreRow(
+            row,
+            existingById,
+            existingByPath: existingByPath,
+          );
+          if (mapped != null && !dismissed.contains(mapped.id)) {
+            batchUpsert.add(mapped);
+          }
         }
 
         if (batchUpsert.length >= 80) {
           await _db.upsertMediaAssetsBatch(batchUpsert);
           batchUpsert.clear();
+          // Emit incremental partial results so UI never stays blank on large libraries
+          _assets = await _db.queryMediaAssets();
+          _loadState = MediaLibraryLoadState.partialResults;
+          notifyListeners();
         }
         if (rows.length < pageSize) break;
         offset += pageSize;
-        // Cap single full sync pass at 1500 items per category for responsive RAM/battery usage
         if (offset >= 1500) break;
       }
     }
 
-    if (batchUpsert.isNotEmpty) {
+    if (batchUpsert.isNotEmpty && _scanEpoch == scanEpoch) {
       await _db.upsertMediaAssetsBatch(batchUpsert);
     }
   }
 
   MediaAsset? _assetFromMediaStoreRow(
     Map<String, dynamic> row,
-    Map<String, MediaAsset> existingById,
-  ) {
+    Map<String, MediaAsset> existingById, {
+    Map<String, MediaAsset> existingByPath = const {},
+  }) {
     final uri = row['contentUri'] as String? ?? '';
     if (uri.isEmpty) return null;
     final msId = (row['mediaStoreId'] as num?)?.toInt();
     final filePath = row['filePath'] as String?;
-    final id = MediaAsset.computeCanonicalId(
-      contentUri: uri,
-      filePath: filePath,
-      mediaStoreId: msId,
-    );
+    final pathMatched = (filePath != null && filePath.isNotEmpty)
+        ? existingByPath[p.normalize(filePath)]
+        : null;
+    final id = pathMatched?.id ??
+        MediaAsset.computeCanonicalId(
+          contentUri: uri,
+          filePath: filePath,
+          mediaStoreId: msId,
+        );
 
     final displayName = row['displayName'] as String? ?? 'media';
     final ext = p.extension(displayName).toLowerCase();
@@ -310,7 +436,9 @@ class MediaRepository extends ChangeNotifier {
     );
   }
 
-  Future<void> _scanLocalOutputsAndHistory() async {
+  Future<void> _scanLocalOutputsAndHistory({
+    Set<String> dismissed = const {},
+  }) async {
     final existingByPath = <String, MediaAsset>{};
     for (final a in _assets) {
       if (a.filePath != null && a.filePath!.isNotEmpty) {
@@ -326,12 +454,13 @@ class MediaRepository extends ChangeNotifier {
     for (final job in jobs) {
       if (job.finalOutputPath.isEmpty) continue;
       final norm = p.normalize(job.finalOutputPath);
-      if (existingByPath.containsKey(norm)) continue;
+      if (existingByPath.containsKey(norm) || dismissed.contains(norm)) continue;
       final f = File(job.finalOutputPath);
       if (!await f.exists()) continue;
       final stat = await f.stat();
       final ext = p.extension(f.path).toLowerCase();
       final id = MediaAsset.computeCanonicalId(filePath: f.path);
+      if (dismissed.contains(id)) continue;
       final asset = MediaAsset(
         id: id,
         contentUri: f.path,
@@ -377,10 +506,11 @@ class MediaRepository extends ChangeNotifier {
             continue;
           }
           final norm = p.normalize(entity.path);
-          if (existingByPath.containsKey(norm)) continue;
+          if (existingByPath.containsKey(norm) || dismissed.contains(norm)) continue;
           final stat = await entity.stat();
           final isVideo = MediaAsset.videoExtensions.contains(extClean);
           final id = MediaAsset.computeCanonicalId(filePath: entity.path);
+          if (dismissed.contains(id)) continue;
           final asset = MediaAsset(
             id: id,
             contentUri: entity.path,
@@ -670,6 +800,7 @@ class MediaRepository extends ChangeNotifier {
       availabilityStatus: MediaAvailability.available,
     );
 
+    await _db.undismissAsset(id, contentUri: canonicalUri, filePath: filePath);
     await _db.upsertMediaAsset(initial);
     _replaceInMemory(initial);
     notifyListeners();
@@ -787,23 +918,111 @@ class MediaRepository extends ChangeNotifier {
 
   Future<void> removeAsset(String id, {bool deletePhysicalFile = false}) async {
     final target = _assets.where((a) => a.id == id).firstOrNull;
-    if (deletePhysicalFile && target?.filePath != null) {
-      try {
-        final f = File(target!.filePath!);
-        if (await f.exists()) await f.delete();
-      } catch (_) {}
+    if (target == null) {
+      await _db.deleteMediaAsset(id);
+      return;
     }
-    _assets.removeWhere((a) => a.id == id);
-    _selectedAssetIds.remove(id);
-    if (_activeAssetId == id) {
-      _activeAssetId = _selectedAssetIds.isNotEmpty ? _selectedAssetIds.first : null;
+    await deleteAssets(
+      [target],
+      scope: deletePhysicalFile ? DeleteScope.physicalFile : DeleteScope.libraryIndexOnly,
+    );
+  }
+
+  /// Reliable, verified deletion with explicit scope separation:
+  /// - [DeleteScope.libraryIndexOnly]: removes from SQLite index and records dismissal so scans never re-add it.
+  /// - [DeleteScope.physicalFile]: deletes physical MediaStore/SAF/local files, verifies removal,
+  ///   clears SQLite `media_assets`, `jobs`, `playback_history`, and refreshes state.
+  Future<({int removedCount, int failedCount, String? errorMessage})> deleteAssets(
+    List<MediaAsset> targets, {
+    required DeleteScope scope,
+  }) async {
+    if (targets.isEmpty || scope == DeleteScope.queueOnly) {
+      return (removedCount: 0, failedCount: 0, errorMessage: null);
     }
-    await _db.deleteMediaAsset(id);
+
+    int removedCount = 0;
+    int failedCount = 0;
+    String? err;
+
+    if (scope == DeleteScope.libraryIndexOnly) {
+      for (final asset in targets) {
+        await _db.dismissAsset(
+          id: asset.id,
+          contentUri: asset.contentUri,
+          filePath: asset.filePath,
+        );
+        await _db.deleteMediaAsset(asset.id);
+        _assets.removeWhere((a) => a.id == asset.id);
+        _selectedAssetIds.remove(asset.id);
+        if (_activeAssetId == asset.id) {
+          _activeAssetId = _selectedAssetIds.isNotEmpty ? _selectedAssetIds.first : null;
+        }
+        removedCount++;
+      }
+    } else {
+      final refsToDelete = <String>[];
+      final refToAsset = <String, MediaAsset>{};
+      for (final asset in targets) {
+        final ref = asset.contentUri.isNotEmpty
+            ? asset.contentUri
+            : (asset.filePath ?? '');
+        if (ref.isEmpty) continue;
+        refsToDelete.add(ref);
+        refToAsset[ref] = asset;
+      }
+
+      final res = await _bridge.deleteMediaUris(refsToDelete);
+      final deletedSet = res.deleted.toSet();
+      failedCount = res.failed.length;
+      if (failedCount > 0) {
+        err = '$failedCount item(s) could not be deleted (permission denied or cancelled).';
+      }
+
+      for (final ref in deletedSet) {
+        final asset = refToAsset[ref];
+        if (asset == null) continue;
+        // Also delete mirror local file if contentUri was MediaStore and filePath still exists
+        if (asset.filePath != null &&
+            asset.filePath!.isNotEmpty &&
+            asset.filePath != ref) {
+          try {
+            final f = File(asset.filePath!);
+            if (await f.exists()) await f.delete();
+          } catch (_) {}
+        }
+        await _db.dismissAsset(
+          id: asset.id,
+          contentUri: asset.contentUri,
+          filePath: asset.filePath,
+        );
+        await _db.deleteMediaAsset(asset.id);
+        if (asset.filePath != null && asset.filePath!.isNotEmpty) {
+          await _db.deleteJobsByOutputPath(asset.filePath!);
+          await _db.removePlaybackRecord(asset.filePath!);
+        }
+        await _db.removePlaybackRecord(asset.contentUri);
+
+        _assets.removeWhere((a) => a.id == asset.id);
+        _selectedAssetIds.remove(asset.id);
+        if (_activeAssetId == asset.id) {
+          _activeAssetId = _selectedAssetIds.isNotEmpty ? _selectedAssetIds.first : null;
+        }
+        removedCount++;
+      }
+    }
+
     await _db.saveSharedSelection(
       activeAssetId: _activeAssetId,
       selectedAssetIds: _selectedAssetIds.toList(),
     );
+    _folders = _computeDerivedFolders(_assets);
+    if (_assets.isEmpty) {
+      _loadState = (!kIsWeb && Platform.isAndroid && !_permissionStatus.hasAnyMediaAccess)
+          ? MediaLibraryLoadState.permissionRequired
+          : MediaLibraryLoadState.empty;
+    }
     notifyListeners();
+    return (removedCount: removedCount, failedCount: failedCount, errorMessage: err);
   }
 
   List<MediaAsset> filterAndSort({

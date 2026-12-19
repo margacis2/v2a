@@ -154,13 +154,10 @@ class MediaBrowserScreenState extends State<MediaBrowserScreen> {
         initialIndex: idx >= 0 ? idx : 0,
       );
       if (ok && mounted) {
-        await Navigator.of(context).push(
-          AppTransitions.slideFadeRoute(
-            AudioPlayerScreen(
-              filePath: asset.executableInputRef,
-              asset: asset,
-            ),
-          ),
+        await AudioPlayerScreen.open(
+          context,
+          filePath: asset.executableInputRef,
+          asset: asset,
         );
       }
     }
@@ -244,9 +241,6 @@ class MediaBrowserScreenState extends State<MediaBrowserScreen> {
     final selected = allVisible.where((a) => _selectedIds.contains(a.id)).toList();
     if (selected.isEmpty) return;
 
-    final hasLocalFiles = selected.any(
-      (a) => a.filePath != null && !a.contentUri.startsWith('content://'),
-    );
     bool deleteDisk = false;
 
     final ok = await showDialog<bool>(
@@ -259,17 +253,16 @@ class MediaBrowserScreenState extends State<MediaBrowserScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'Removes the selected item references from V2A’s media library index.',
+                'Removes selected items from V2A’s media library index so they do not reappear on rescan.',
               ),
-              if (hasLocalFiles) ...[
-                const SizedBox(height: 12),
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: deleteDisk,
-                  onChanged: (v) => setDialogState(() => deleteDisk = v ?? false),
-                  title: const Text('Also delete V2A-created local files from disk'),
-                ),
-              ],
+              const SizedBox(height: 12),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: deleteDisk,
+                onChanged: (v) => setDialogState(() => deleteDisk = v ?? false),
+                title: const Text('Also delete physical media files from device'),
+                subtitle: const Text('Prompts Android confirmation for MediaStore items when needed'),
+              ),
             ],
           ),
           actions: [
@@ -278,8 +271,11 @@ class MediaBrowserScreenState extends State<MediaBrowserScreen> {
               child: const Text('Cancel'),
             ),
             FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: deleteDisk ? Theme.of(ctx).colorScheme.error : null,
+              ),
               onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Remove'),
+              child: Text(deleteDisk ? 'Delete Files' : 'Remove from Library'),
             ),
           ],
         ),
@@ -287,16 +283,20 @@ class MediaBrowserScreenState extends State<MediaBrowserScreen> {
     );
     if (ok != true) return;
 
-    for (final asset in selected) {
-      final allowPhysical =
-          deleteDisk && asset.filePath != null && !asset.contentUri.startsWith('content://');
-      await repo.removeAsset(asset.id, deletePhysicalFile: allowPhysical);
-    }
+    final res = await repo.deleteAssets(
+      selected,
+      scope: deleteDisk ? DeleteScope.physicalFile : DeleteScope.libraryIndexOnly,
+    );
     if (mounted) {
       setState(() {
         _isMultiSelect = false;
         _selectedIds.clear();
       });
+      if (res.errorMessage != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(res.errorMessage!)),
+        );
+      }
     }
   }
 

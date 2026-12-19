@@ -21,6 +21,35 @@ class AudioPlayerScreen extends StatefulWidget {
     this.asset,
   });
 
+  static bool _isModalOpen = false;
+
+  /// Opens the shared audio player as a non-stacking modal sheet so pressing
+  /// back or dragging down returns cleanly to the previous screen while audio
+  /// continues playing in the persistent mini player.
+  static Future<void> open(
+    BuildContext context, {
+    required String filePath,
+    MediaAsset? asset,
+  }) async {
+    if (_isModalOpen) return;
+    _isModalOpen = true;
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        enableDrag: true,
+        backgroundColor: Colors.transparent,
+        builder: (ctx) => ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          child: AudioPlayerScreen(filePath: filePath, asset: asset),
+        ),
+      );
+    } finally {
+      _isModalOpen = false;
+    }
+  }
+
   @override
   State<AudioPlayerScreen> createState() => _AudioPlayerScreenState();
 }

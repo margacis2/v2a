@@ -33,10 +33,11 @@ class DatabaseService {
 
     return await openDatabase(
       path,
-      version: 4,
+      version: 5,
       onCreate: (db, version) async {
         await _createSchemaV3(db);
         await _createMediaTablesV4(db);
+        await _createDismissedTableV5(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -72,6 +73,9 @@ class DatabaseService {
         }
         if (oldVersion < 4) {
           await _createMediaTablesV4(db);
+        }
+        if (oldVersion < 5) {
+          await _createDismissedTableV5(db);
         }
       },
     );
@@ -252,6 +256,20 @@ class DatabaseService {
         addedAt TEXT
       )
     ''');
+  }
+
+  Future<void> _createDismissedTableV5(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS dismissed_assets (
+        id TEXT PRIMARY KEY,
+        contentUri TEXT,
+        filePath TEXT,
+        dismissedAt TEXT
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_dismissed_uri ON dismissed_assets(contentUri)',
+    );
   }
 
   Future<void> _addMissingColumns(
@@ -600,6 +618,57 @@ class DatabaseService {
       await txn.delete('external_subtitles', where: 'assetId = ?', whereArgs: [id]);
       await txn.delete('media_assets', where: 'id = ?', whereArgs: [id]);
     });
+  }
+
+  Future<void> dismissAsset({
+    required String id,
+    required String contentUri,
+    String? filePath,
+  }) async {
+    final db = await database;
+    if (db == null) return;
+    await db.insert(
+      'dismissed_assets',
+      {
+        'id': id,
+        'contentUri': contentUri,
+        'filePath': filePath,
+        'dismissedAt': DateTime.now().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> undismissAsset(String id, {String? contentUri, String? filePath}) async {
+    final db = await database;
+    if (db == null) return;
+    await db.delete(
+      'dismissed_assets',
+      where: 'id = ? OR contentUri = ? OR (filePath IS NOT NULL AND filePath = ?)',
+      whereArgs: [id, contentUri ?? id, filePath ?? ''],
+    );
+  }
+
+  Future<Set<String>> getDismissedKeys() async {
+    final db = await database;
+    if (db == null) return const {};
+    final rows = await db.query('dismissed_assets');
+    final keys = <String>{};
+    for (final r in rows) {
+      final id = r['id'] as String?;
+      final uri = r['contentUri'] as String?;
+      final fp = r['filePath'] as String?;
+      if (id != null && id.isNotEmpty) keys.add(id);
+      if (uri != null && uri.isNotEmpty) keys.add(uri);
+      if (fp != null && fp.isNotEmpty) keys.add(p.normalize(fp));
+    }
+    return keys;
+  }
+
+  Future<void> deleteJobsByOutputPath(String outputPath) async {
+    final db = await database;
+    if (db == null || outputPath.isEmpty) return;
+    await db.delete('jobs', where: 'finalOutputPath = ?', whereArgs: [outputPath]);
   }
 
   Future<void> updateMediaPlaybackPosition(String id, int positionMs) async {

@@ -463,6 +463,52 @@ class MediaStorageBridge {
     }
   }
 
+  /// Reliably deletes local files, SAF document URIs, or MediaStore URIs
+  /// (using Android 11+ MediaStore.createDeleteRequest confirmation dialog when required).
+  Future<({List<String> deleted, List<String> failed})> deleteMediaUris(
+    List<String> uris,
+  ) async {
+    if (uris.isEmpty) return (deleted: const <String>[], failed: const <String>[]);
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        final raw = await _mediaChannel.invokeMethod<Map<dynamic, dynamic>>(
+          'deleteMediaUris',
+          {'uris': uris},
+        );
+        if (raw != null) {
+          final del = (raw['deleted'] as List?)?.map((e) => e.toString()).toList() ?? const <String>[];
+          final fail = (raw['failed'] as List?)?.map((e) => e.toString()).toList() ?? const <String>[];
+          return (deleted: del, failed: fail);
+        }
+      } catch (_) {}
+    }
+
+    final del = <String>[];
+    final fail = <String>[];
+    for (final ref in uris) {
+      if (ref.startsWith('content://')) {
+        fail.add(ref);
+        continue;
+      }
+      try {
+        final f = File(ref);
+        if (!await f.exists()) {
+          del.add(ref);
+        } else {
+          await f.delete();
+          if (!await f.exists()) {
+            del.add(ref);
+          } else {
+            fail.add(ref);
+          }
+        }
+      } catch (_) {
+        fail.add(ref);
+      }
+    }
+    return (deleted: del, failed: fail);
+  }
+
   Future<bool> isPipSupported() async {
     if (kIsWeb || !Platform.isAndroid) return false;
     try {
