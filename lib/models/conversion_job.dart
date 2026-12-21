@@ -1,5 +1,3 @@
-import 'dart:convert';
-import 'audio_processing_config.dart';
 import 'conversion_config.dart';
 
 enum JobStatus {
@@ -20,27 +18,8 @@ enum JobStatus {
   final String label;
   const JobStatus(this.label);
 
-  bool get isActive =>
-      this == JobStatus.queued ||
-      this == JobStatus.validating ||
-      this == JobStatus.inspecting ||
-      this == JobStatus.preparing ||
-      this == JobStatus.running ||
-      this == JobStatus.finalizing ||
-      this == JobStatus.cancelling;
-
-  bool get isRunningStage =>
-      this == JobStatus.validating ||
-      this == JobStatus.inspecting ||
-      this == JobStatus.preparing ||
-      this == JobStatus.running ||
-      this == JobStatus.finalizing;
-
-  bool get isFinished =>
-      this == JobStatus.completed ||
-      this == JobStatus.failed ||
-      this == JobStatus.cancelled ||
-      this == JobStatus.interrupted;
+  bool get isActive => this == JobStatus.queued || this == JobStatus.validating || this == JobStatus.inspecting || this == JobStatus.preparing || this == JobStatus.running || this == JobStatus.finalizing;
+  bool get isFinished => this == JobStatus.completed || this == JobStatus.failed || this == JobStatus.cancelled || this == JobStatus.interrupted;
 }
 
 enum DestinationMode {
@@ -95,23 +74,6 @@ class AudioMetadataTags {
     this.customTags = const {},
   });
 
-  bool get hasExplicitEdits =>
-      (title?.trim().isNotEmpty ?? false) ||
-      (artist?.trim().isNotEmpty ?? false) ||
-      (album?.trim().isNotEmpty ?? false) ||
-      (albumArtist?.trim().isNotEmpty ?? false) ||
-      (year?.trim().isNotEmpty ?? false) ||
-      (genre?.trim().isNotEmpty ?? false) ||
-      (trackNumber?.trim().isNotEmpty ?? false) ||
-      (discNumber?.trim().isNotEmpty ?? false) ||
-      (composer?.trim().isNotEmpty ?? false) ||
-      (copyright?.trim().isNotEmpty ?? false) ||
-      (comment?.trim().isNotEmpty ?? false) ||
-      (lyrics?.trim().isNotEmpty ?? false) ||
-      (language?.trim().isNotEmpty ?? false) ||
-      (artworkPath?.trim().isNotEmpty ?? false) ||
-      customTags.isNotEmpty;
-
   AudioMetadataTags copyWith({
     String? title,
     String? artist,
@@ -127,7 +89,6 @@ class AudioMetadataTags {
     String? lyrics,
     String? language,
     String? artworkPath,
-    bool clearArtwork = false,
     bool? stripMetadata,
     bool? preserveMetadata,
     Map<String, String>? customTags,
@@ -146,7 +107,7 @@ class AudioMetadataTags {
       comment: comment ?? this.comment,
       lyrics: lyrics ?? this.lyrics,
       language: language ?? this.language,
-      artworkPath: clearArtwork ? null : (artworkPath ?? this.artworkPath),
+      artworkPath: artworkPath ?? this.artworkPath,
       stripMetadata: stripMetadata ?? this.stripMetadata,
       preserveMetadata: preserveMetadata ?? this.preserveMetadata,
       customTags: customTags ?? this.customTags,
@@ -176,21 +137,11 @@ class AudioMetadataTags {
   }
 
   factory AudioMetadataTags.fromMap(Map<String, dynamic> map) {
-    final Map<String, String> parsedCustomTags = {};
-    final rawCustom = map['customTags'];
-    if (rawCustom is Map) {
-      rawCustom.forEach((k, v) {
+    Map<String, String> parsedCustomTags = {};
+    if (map['customTags'] is Map) {
+      (map['customTags'] as Map).forEach((k, v) {
         parsedCustomTags[k.toString()] = v.toString();
       });
-    } else if (rawCustom is String && rawCustom.isNotEmpty) {
-      try {
-        final decoded = jsonDecode(rawCustom);
-        if (decoded is Map) {
-          decoded.forEach((k, v) {
-            parsedCustomTags[k.toString()] = v.toString();
-          });
-        }
-      } catch (_) {}
     }
 
     return AudioMetadataTags(
@@ -225,8 +176,6 @@ class ConversionJob {
   final int audioStreamIndex; // Relative audio stream index (0:a:N)
   final List<int> selectedAudioTrackIndexes; // Multiple tracks if requested
   final String selectedAudioCodec;
-  final int sourceChannels;
-  final int sourceSampleRateHz;
 
   // Settings
   final AudioFormat format;
@@ -248,15 +197,12 @@ class ConversionJob {
   final double silenceMinDurationSec;
   final SilenceTrimMode silenceTrimMode;
   final AudioMetadataTags metadata;
-  final AudioProcessingConfig processing;
 
   // Output details
   final String requestedFileName;
   final String outputDirectory;
   final DestinationMode destinationMode;
   final String finalOutputPath;
-  final String processingMethod;
-  final String? diagnosticLog;
 
   // Runtime State
   final JobStatus status;
@@ -281,8 +227,6 @@ class ConversionJob {
     this.audioStreamIndex = 0,
     this.selectedAudioTrackIndexes = const [],
     this.selectedAudioCodec = '',
-    this.sourceChannels = 2,
-    this.sourceSampleRateHz = 44100,
     required this.format,
     required this.mode,
     this.preset = ConversionPreset.bestQuality,
@@ -302,13 +246,10 @@ class ConversionJob {
     this.silenceMinDurationSec = 0.5,
     this.silenceTrimMode = SilenceTrimMode.leadingAndTrailing,
     this.metadata = const AudioMetadataTags(),
-    this.processing = const AudioProcessingConfig(),
     required this.requestedFileName,
     required this.outputDirectory,
     this.destinationMode = DestinationMode.configuredDirectory,
     this.finalOutputPath = '',
-    this.processingMethod = '',
-    this.diagnosticLog,
     this.status = JobStatus.queued,
     this.progress = 0.0,
     this.speedRatio = 0.0,
@@ -322,11 +263,6 @@ class ConversionJob {
   }) : createdAt = createdAt ?? DateTime.now();
 
   ConversionJob copyWith({
-    int? sourceSizeBytes,
-    int? sourceDurationMs,
-    String? selectedAudioCodec,
-    int? sourceChannels,
-    int? sourceSampleRateHz,
     JobStatus? status,
     double? progress,
     double? speedRatio,
@@ -335,35 +271,25 @@ class ConversionJob {
     int? estimatedRemainingSeconds,
     int? outputSizeBytes,
     String? finalOutputPath,
-    String? processingMethod,
-    String? diagnosticLog,
-    bool clearDiagnosticLog = false,
     String? errorMessage,
-    bool clearErrorMessage = false,
     DateTime? completedAt,
-    bool clearCompletedAt = false,
     int? selectedAudioTrackIndex,
     int? audioStreamIndex,
     List<int>? selectedAudioTrackIndexes,
     DestinationMode? destinationMode,
     String? outputDirectory,
     AudioMetadataTags? metadata,
-    AudioProcessingConfig? processing,
   }) {
     return ConversionJob(
       id: id,
       sourcePath: sourcePath,
       sourceFileName: sourceFileName,
-      sourceSizeBytes: sourceSizeBytes ?? this.sourceSizeBytes,
-      sourceDurationMs: sourceDurationMs ?? this.sourceDurationMs,
-      selectedAudioTrackIndex:
-          selectedAudioTrackIndex ?? this.selectedAudioTrackIndex,
+      sourceSizeBytes: sourceSizeBytes,
+      sourceDurationMs: sourceDurationMs,
+      selectedAudioTrackIndex: selectedAudioTrackIndex ?? this.selectedAudioTrackIndex,
       audioStreamIndex: audioStreamIndex ?? this.audioStreamIndex,
-      selectedAudioTrackIndexes:
-          selectedAudioTrackIndexes ?? this.selectedAudioTrackIndexes,
-      selectedAudioCodec: selectedAudioCodec ?? this.selectedAudioCodec,
-      sourceChannels: sourceChannels ?? this.sourceChannels,
-      sourceSampleRateHz: sourceSampleRateHz ?? this.sourceSampleRateHz,
+      selectedAudioTrackIndexes: selectedAudioTrackIndexes ?? this.selectedAudioTrackIndexes,
+      selectedAudioCodec: selectedAudioCodec,
       format: format,
       mode: mode,
       preset: preset,
@@ -383,38 +309,29 @@ class ConversionJob {
       silenceMinDurationSec: silenceMinDurationSec,
       silenceTrimMode: silenceTrimMode,
       metadata: metadata ?? this.metadata,
-      processing: processing ?? this.processing,
       requestedFileName: requestedFileName,
       outputDirectory: outputDirectory ?? this.outputDirectory,
       destinationMode: destinationMode ?? this.destinationMode,
       finalOutputPath: finalOutputPath ?? this.finalOutputPath,
-      processingMethod: processingMethod ?? this.processingMethod,
-      diagnosticLog:
-          clearDiagnosticLog ? null : (diagnosticLog ?? this.diagnosticLog),
       status: status ?? this.status,
       progress: progress ?? this.progress,
       speedRatio: speedRatio ?? this.speedRatio,
       currentTimeMs: currentTimeMs ?? this.currentTimeMs,
       elapsedSeconds: elapsedSeconds ?? this.elapsedSeconds,
-      estimatedRemainingSeconds:
-          estimatedRemainingSeconds ?? this.estimatedRemainingSeconds,
+      estimatedRemainingSeconds: estimatedRemainingSeconds ?? this.estimatedRemainingSeconds,
       outputSizeBytes: outputSizeBytes ?? this.outputSizeBytes,
-      errorMessage:
-          clearErrorMessage ? null : (errorMessage ?? this.errorMessage),
+      errorMessage: errorMessage ?? this.errorMessage,
       createdAt: createdAt,
-      completedAt: clearCompletedAt ? null : (completedAt ?? this.completedAt),
+      completedAt: completedAt ?? this.completedAt,
     );
   }
 
   String get formattedOutputSize {
     if (outputSizeBytes <= 0) return '0 B';
-    if (outputSizeBytes < 1024) return '$outputSizeBytes B';
     final kb = outputSizeBytes / 1024;
     if (kb < 1024) return '${kb.toStringAsFixed(1)} KB';
     final mb = kb / 1024;
-    if (mb < 1024) return '${mb.toStringAsFixed(2)} MB';
-    final gb = mb / 1024;
-    return '${gb.toStringAsFixed(2)} GB';
+    return '${mb.toStringAsFixed(2)} MB';
   }
 
   Map<String, dynamic> toMap() {
@@ -428,8 +345,6 @@ class ConversionJob {
       'audioStreamIndex': audioStreamIndex,
       'selectedAudioTrackIndexes': selectedAudioTrackIndexes.join(','),
       'selectedAudioCodec': selectedAudioCodec,
-      'sourceChannels': sourceChannels,
-      'sourceSampleRateHz': sourceSampleRateHz,
       'format': format.name,
       'mode': mode.name,
       'preset': preset.name,
@@ -465,11 +380,6 @@ class ConversionJob {
       'metaArtwork': metadata.artworkPath,
       'metaStrip': metadata.stripMetadata ? 1 : 0,
       'metaPreserve': metadata.preserveMetadata ? 1 : 0,
-      'metaCustomTags':
-          metadata.customTags.isNotEmpty ? jsonEncode(metadata.customTags) : null,
-      'processingConfig': processing.toJsonString(),
-      'processingMethod': processingMethod,
-      'diagnosticLog': diagnosticLog,
       'requestedFileName': requestedFileName,
       'outputDirectory': outputDirectory,
       'finalOutputPath': finalOutputPath,
@@ -497,19 +407,6 @@ class ConversionJob {
           .toList();
     }
 
-    final Map<String, String> parsedCustomTags = {};
-    final rawCustomTags = map['metaCustomTags'];
-    if (rawCustomTags is String && rawCustomTags.isNotEmpty) {
-      try {
-        final decoded = jsonDecode(rawCustomTags);
-        if (decoded is Map) {
-          decoded.forEach((k, v) {
-            parsedCustomTags[k.toString()] = v.toString();
-          });
-        }
-      } catch (_) {}
-    }
-
     return ConversionJob(
       id: map['id'] as String,
       sourcePath: map['sourcePath'] as String,
@@ -517,12 +414,9 @@ class ConversionJob {
       sourceSizeBytes: map['sourceSizeBytes'] as int? ?? 0,
       sourceDurationMs: map['sourceDurationMs'] as int? ?? 0,
       selectedAudioTrackIndex: map['selectedAudioTrackIndex'] as int? ?? 0,
-      audioStreamIndex: map['audioStreamIndex'] as int? ??
-          (map['selectedAudioTrackIndex'] as int? ?? 0),
+      audioStreamIndex: map['audioStreamIndex'] as int? ?? (map['selectedAudioTrackIndex'] as int? ?? 0),
       selectedAudioTrackIndexes: parsedTrackIndexes,
       selectedAudioCodec: map['selectedAudioCodec'] as String? ?? '',
-      sourceChannels: map['sourceChannels'] as int? ?? 2,
-      sourceSampleRateHz: map['sourceSampleRateHz'] as int? ?? 44100,
       format: AudioFormat.values.firstWhere(
         (f) => f.name == map['format'],
         orElse: () => AudioFormat.mp3,
@@ -547,10 +441,8 @@ class ConversionJob {
       fadeInSec: (map['fadeInSec'] as num?)?.toDouble() ?? 0.0,
       fadeOutSec: (map['fadeOutSec'] as num?)?.toDouble() ?? 0.0,
       trimSilence: (map['trimSilence'] as int? ?? 0) == 1,
-      silenceThresholdDb:
-          (map['silenceThresholdDb'] as num?)?.toDouble() ?? -50.0,
-      silenceMinDurationSec:
-          (map['silenceMinDurationSec'] as num?)?.toDouble() ?? 0.5,
+      silenceThresholdDb: (map['silenceThresholdDb'] as num?)?.toDouble() ?? -50.0,
+      silenceMinDurationSec: (map['silenceMinDurationSec'] as num?)?.toDouble() ?? 0.5,
       silenceTrimMode: SilenceTrimMode.values.firstWhere(
         (s) => s.name == map['silenceTrimMode'],
         orElse: () => SilenceTrimMode.leadingAndTrailing,
@@ -576,12 +468,7 @@ class ConversionJob {
         artworkPath: map['metaArtwork'] as String?,
         stripMetadata: (map['metaStrip'] as int? ?? 0) == 1,
         preserveMetadata: (map['metaPreserve'] as int? ?? 1) == 1,
-        customTags: parsedCustomTags,
       ),
-      processing: AudioProcessingConfig.fromJsonString(
-          map['processingConfig'] as String?),
-      processingMethod: map['processingMethod'] as String? ?? '',
-      diagnosticLog: map['diagnosticLog'] as String?,
       requestedFileName: map['requestedFileName'] as String,
       outputDirectory: map['outputDirectory'] as String,
       finalOutputPath: map['finalOutputPath'] as String? ?? '',
@@ -596,11 +483,9 @@ class ConversionJob {
       estimatedRemainingSeconds: map['estimatedRemainingSeconds'] as int? ?? 0,
       outputSizeBytes: map['outputSizeBytes'] as int? ?? 0,
       errorMessage: map['errorMessage'] as String?,
-      createdAt:
-          DateTime.tryParse(map['createdAt'] as String? ?? '') ?? DateTime.now(),
-      completedAt: map['completedAt'] != null
-          ? DateTime.tryParse(map['completedAt'] as String)
-          : null,
+      createdAt: DateTime.tryParse(map['createdAt'] as String? ?? '') ?? DateTime.now(),
+      completedAt: map['completedAt'] != null ? DateTime.tryParse(map['completedAt'] as String) : null,
     );
   }
 }
+

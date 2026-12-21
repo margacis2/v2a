@@ -4,7 +4,6 @@ import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:provider/provider.dart';
 import '../services/job_queue_service.dart';
-import '../services/media_repository.dart';
 import 'screens/desktop_about_screen.dart';
 import 'screens/desktop_convert_screen.dart';
 import 'screens/desktop_history_screen.dart';
@@ -41,10 +40,7 @@ class _DesktopAppShellState extends State<DesktopAppShell> {
   Future<void> _initDesktopServices() async {
     try {
       final queueService = Provider.of<JobQueueService>(context, listen: false);
-      await Future.wait([
-        queueService.init(),
-        MediaRepository().init(autoScanIfPermitted: true),
-      ]);
+      await queueService.init();
     } catch (e) {
       debugPrint('[DesktopAppShell] Queue init error: $e');
     }

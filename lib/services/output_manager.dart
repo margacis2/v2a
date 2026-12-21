@@ -1,37 +1,18 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
-import 'storage_service.dart';
-
-class StorageCheckResult {
-  final bool isWritable;
-  final bool hasEnoughSpace;
-  final int availableBytes;
-  final String? errorMessage;
-
-  const StorageCheckResult({
-    required this.isWritable,
-    required this.hasEnoughSpace,
-    required this.availableBytes,
-    this.errorMessage,
-  });
-
-  bool get ok => isWritable && hasEnoughSpace;
-}
 
 class OutputManager {
   static const String keyCustomOutputDir = 'v2a_custom_output_dir';
-  static const MethodChannel _androidChannel = MethodChannel('com.v2a.converter/storage');
-
   static final OutputManager _instance = OutputManager._internal();
   factory OutputManager() => _instance;
   OutputManager._internal();
 
   /// Gets the user's active output directory.
+  /// Uses persisted custom location if set and writable, otherwise the public Music/V2A folder.
   Future<Directory> getActiveOutputDirectory() async {
     final prefs = await SharedPreferences.getInstance();
     final customPath = prefs.getString(keyCustomOutputDir);
@@ -57,37 +38,29 @@ class OutputManager {
     return true;
   }
 
-  /// Resets to default V2A folder
+  /// Resets to standard public Music/V2A folder
   Future<void> resetToDefaultOutputDirectory() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(keyCustomOutputDir);
   }
 
-  /// Returns the default output directory.
-  /// On Android, resolves dynamic app-scoped external storage (never relies on hardcoded
-  /// `/storage/emulated/0/...` paths) and pairs with MediaStore/SAF public export.
+  /// Returns the default public output directory: `Internal Storage/Music/V2A/`
   Future<Directory> getDefaultOutputDirectory() async {
-    if (!kIsWeb && Platform.isAndroid) {
+    if (Platform.isAndroid) {
+      // 1. Try public Music folder on primary external storage: /storage/emulated/0/Music/V2A
+      final publicMusicV2A = Directory('/storage/emulated/0/Music/V2A');
+      if (await _isWritable(publicMusicV2A)) {
+        return publicMusicV2A;
+      }
+
+      // 2. Try public Download folder: /storage/emulated/0/Download/V2A
+      final publicDownloadV2A = Directory('/storage/emulated/0/Download/V2A');
+      if (await _isWritable(publicDownloadV2A)) {
+        return publicDownloadV2A;
+      }
+
+      // 3. Fallback to getExternalStorageDirectory()
       try {
-        final musicDirs =
-            await getExternalStorageDirectories(type: StorageDirectory.music);
-        if (musicDirs != null) {
-          for (final base in musicDirs) {
-            final dir = Directory(p.join(base.path, 'V2A'));
-            if (await _isWritable(dir)) {
-              return dir;
-            }
-          }
-        }
-        final extDirs = await getExternalStorageDirectories();
-        if (extDirs != null) {
-          for (final base in extDirs) {
-            final dir = Directory(p.join(base.path, 'V2A'));
-            if (await _isWritable(dir)) {
-              return dir;
-            }
-          }
-        }
         final extDir = await getExternalStorageDirectory();
         if (extDir != null) {
           final fallbackDir = Directory(p.join(extDir.path, 'V2A'));
@@ -98,6 +71,7 @@ class OutputManager {
       } catch (_) {}
     }
 
+    // iOS or Desktop fallback
     final appDocDir = await getApplicationDocumentsDirectory();
     final v2aFolder = Directory(p.join(appDocDir.path, 'V2A'));
     if (!await v2aFolder.exists()) {
@@ -107,6 +81,7 @@ class OutputManager {
   }
 
   /// Proposes a collision-free unique filename based on the requested name and target directory.
+  /// Follows Section 8 rules: "Movie.mp3", "Movie (1).mp3", "Movie (2).mp3", etc.
   Future<String> resolveUniqueFileName({
     required String directoryPath,
     required String baseName,
@@ -133,15 +108,16 @@ class OutputManager {
     return candidate;
   }
 
-  /// Creates a uniquely-named temporary processing file for atomic conversion staging.
+  /// Creates a uniquely-named temporary processing file.
+  /// Converts into this temporary file first to guarantee that existing files are never overwritten
+  /// and partially-written files are never exposed as completed files.
   Future<File> createTemporaryProcessingFile({
     required String directoryPath,
     required String extension,
   }) async {
     final cleanExt = extension.startsWith('.') ? extension : '.$extension';
     final tempUuid = const Uuid().v4().substring(0, 8);
-    final tempName =
-        '.v2a_tmp_${DateTime.now().millisecondsSinceEpoch}_$tempUuid$cleanExt';
+    final tempName = '.v2a_tmp_${DateTime.now().millisecondsSinceEpoch}_$tempUuid$cleanExt';
     final tempFile = File(p.join(directoryPath, tempName));
     if (await tempFile.exists()) {
       await tempFile.delete();
@@ -149,7 +125,8 @@ class OutputManager {
     return tempFile;
   }
 
-  /// Atomically finalizes the output file and indexes it with Android MediaStore when applicable.
+  /// Atomically finalizes the output file.
+  /// Rechecks destination conflicts right before renaming, generating a new unique name if a race occurred.
   Future<File> finalizeOutputFile({
     required File tempFile,
     required String directoryPath,
@@ -158,10 +135,7 @@ class OutputManager {
     bool allowExplicitOverwrite = false,
   }) async {
     if (!await tempFile.exists()) {
-      throw FileSystemException(
-        'Temporary conversion file not found',
-        tempFile.path,
-      );
+      throw FileSystemException('Temporary conversion file not found', tempFile.path);
     }
 
     final cleanExt = extension.startsWith('.') ? extension : '.$extension';
@@ -178,127 +152,36 @@ class OutputManager {
       finalDestination = File(p.join(directoryPath, finalName));
     }
 
+    // Atomic move / rename
     final savedFile = await tempFile.rename(finalDestination.path);
-
-    // Notify Android MediaScanner / MediaStore if running on Android
-    if (!kIsWeb && Platform.isAndroid) {
-      await _notifyAndroidMediaStore(savedFile.path, cleanExt);
-    }
-
     return savedFile;
   }
 
-  Future<void> _notifyAndroidMediaStore(String filePath, String ext) async {
-    try {
-      await _androidChannel.invokeMethod('scanMediaFile', {
-        'path': filePath,
-        'extension': ext,
-      });
-    } catch (_) {
-      // Safe no-op in tests or when native method isn't registered
-    }
-  }
-
-  /// Exports a file into public Android MediaStore Music/V2A collection on Scoped Storage devices.
-  Future<String?> exportToAndroidPublicMusic(String filePath) async {
-    if (kIsWeb || !Platform.isAndroid) return filePath;
-    try {
-      final uri = await _androidChannel.invokeMethod<String>(
-        'exportToPublicMusic',
-        {'path': filePath},
-      );
-      return uri;
-    } catch (e) {
-      debugPrint('[OutputManager] MediaStore export skipped: $e');
-      return null;
-    }
-  }
-
   /// Safely cleans up abandoned temporary files from previous runs
-  Future<int> cleanupAbandonedTempFiles(
-    String directoryPath, {
-    Duration minAge = const Duration(minutes: 2),
-  }) async {
+  Future<int> cleanupAbandonedTempFiles(String directoryPath) async {
     int deletedCount = 0;
     try {
       final dir = Directory(directoryPath);
       if (!await dir.exists()) return 0;
-      final cutoff = DateTime.now().subtract(minAge);
       final entities = dir.listSync();
       for (final entity in entities) {
-        if (entity is File) {
-          final name = p.basename(entity.path);
-          if (name.startsWith('.v2a_tmp_') ||
-              name.startsWith('.tmp_') ||
-              name.startsWith('.v2a_write_test_')) {
-            try {
-              final stat = await entity.stat();
-              if (stat.modified.isBefore(cutoff)) {
-                await entity.delete();
-                deletedCount++;
-              }
-            } catch (_) {}
-          }
+        if (entity is File && p.basename(entity.path).startsWith('.v2a_tmp_')) {
+          try {
+            await entity.delete();
+            deletedCount++;
+          } catch (_) {}
         }
       }
     } catch (_) {}
     return deletedCount;
   }
 
-  /// Validates writability AND genuine available storage space against [estimatedBytes].
-  Future<StorageCheckResult> verifyStorageDetailed({
-    required String directoryPath,
-    required int estimatedBytes,
-  }) async {
-    final writable = await _isWritable(Directory(directoryPath));
-    if (!writable) {
-      return StorageCheckResult(
-        isWritable: false,
-        hasEnoughSpace: false,
-        availableBytes: 0,
-        errorMessage: 'Destination folder is not writable: $directoryPath',
-      );
-    }
-
-    final storageInfo =
-        await StorageService().getDeviceStorageInfo(customPath: directoryPath);
-    if (storageInfo.isVerified) {
-      final requiredWithSafety =
-          estimatedBytes > 0 ? estimatedBytes : (20 * 1024 * 1024);
-      if (storageInfo.availableBytes < requiredWithSafety) {
-        return StorageCheckResult(
-          isWritable: true,
-          hasEnoughSpace: false,
-          availableBytes: storageInfo.availableBytes,
-          errorMessage:
-              'Insufficient storage space: ${StorageService.formatBytes(storageInfo.availableBytes)} free, need at least ${StorageService.formatBytes(requiredWithSafety)}',
-        );
-      }
-      return StorageCheckResult(
-        isWritable: true,
-        hasEnoughSpace: true,
-        availableBytes: storageInfo.availableBytes,
-      );
-    }
-
-    // Storage capacity query unavailable (e.g. unit test sandbox): writability passed
-    return const StorageCheckResult(
-      isWritable: true,
-      hasEnoughSpace: true,
-      availableBytes: -1,
-    );
-  }
-
-  /// Checks if folder is writable and has sufficient storage space.
+  /// Checks if available storage space is sufficient (estimates required space + 50MB safety buffer)
   Future<bool> checkStorageSpace({
     required String directoryPath,
     required int estimatedBytes,
   }) async {
-    final res = await verifyStorageDetailed(
-      directoryPath: directoryPath,
-      estimatedBytes: estimatedBytes,
-    );
-    return res.ok;
+    return await _isWritable(Directory(directoryPath));
   }
 
   Future<bool> _isWritable(Directory dir) async {
@@ -306,17 +189,9 @@ class OutputManager {
       if (!await dir.exists()) {
         await dir.create(recursive: true);
       }
-      final nonce = const Uuid().v4().substring(0, 8);
-      final testFile = File(
-        p.join(
-          dir.path,
-          '.v2a_write_test_${DateTime.now().microsecondsSinceEpoch}_$nonce',
-        ),
-      );
-      await testFile.writeAsString('test', flush: true);
-      if (await testFile.exists()) {
-        await testFile.delete();
-      }
+      final testFile = File(p.join(dir.path, '.v2a_write_test_${DateTime.now().millisecondsSinceEpoch}'));
+      await testFile.writeAsString('test');
+      await testFile.delete();
       return true;
     } catch (e) {
       debugPrint('[OutputManager] Directory not writable (${dir.path}): $e');

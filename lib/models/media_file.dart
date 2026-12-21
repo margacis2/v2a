@@ -1,6 +1,3 @@
-import 'conversion_job.dart';
-import 'media_asset.dart';
-
 class AudioTrackInfo {
   final int index; // Container stream index
   final int audioStreamIndex; // Relative 0-based audio stream index (0:a:N)
@@ -54,11 +51,7 @@ class AudioTrackInfo {
 
   bool get isLossless {
     final c = codec.toLowerCase();
-    return c.contains('flac') ||
-        c.contains('pcm') ||
-        c.contains('wav') ||
-        c.contains('alac') ||
-        c.contains('aiff');
+    return c.contains('flac') || c.contains('pcm') || c.contains('wav') || c.contains('alac');
   }
 
   Map<String, dynamic> toMap() {
@@ -79,8 +72,7 @@ class AudioTrackInfo {
   factory AudioTrackInfo.fromMap(Map<String, dynamic> map) {
     return AudioTrackInfo(
       index: map['index'] as int? ?? 0,
-      audioStreamIndex:
-          map['audioStreamIndex'] as int? ?? (map['index'] as int? ?? 0),
+      audioStreamIndex: map['audioStreamIndex'] as int? ?? (map['index'] as int? ?? 0),
       codec: map['codec'] as String? ?? 'unknown',
       language: map['language'] as String?,
       title: map['title'] as String?,
@@ -95,7 +87,6 @@ class AudioTrackInfo {
 
 class MediaFile {
   final String path;
-  final String? contentUri;
   final String fileName;
   final int sizeBytes;
   final Duration duration;
@@ -103,19 +94,13 @@ class MediaFile {
   final int? videoWidth;
   final int? videoHeight;
   final String? videoCodec;
-  final double? frameRate;
-  final int? videoBitrateKbps;
-  final String? containerFormat;
   final List<AudioTrackInfo> audioTracks;
-  final List<SubtitleTrackInfo> subtitleTracks;
-  final AudioMetadataTags? embeddedTags;
   final String? thumbnailPath;
   final bool isCorrupted;
   final String? validationError;
 
   MediaFile({
     required this.path,
-    this.contentUri,
     required this.fileName,
     required this.sizeBytes,
     required this.duration,
@@ -123,45 +108,17 @@ class MediaFile {
     this.videoWidth,
     this.videoHeight,
     this.videoCodec,
-    this.frameRate,
-    this.videoBitrateKbps,
-    this.containerFormat,
     this.audioTracks = const [],
-    this.subtitleTracks = const [],
-    this.embeddedTags,
     this.thumbnailPath,
     this.isCorrupted = false,
     this.validationError,
   });
 
-  String get preferredUriOrPath =>
-      (contentUri != null && contentUri!.isNotEmpty) ? contentUri! : path;
-
   bool get hasAudio => audioTracks.isNotEmpty;
-  bool get hasVideo => videoCodec != null && videoCodec!.isNotEmpty;
   bool get hasMultipleAudioTracks => audioTracks.length > 1;
-  bool get hasSubtitles => subtitleTracks.isNotEmpty;
 
   AudioTrackInfo? get primaryAudioTrack =>
       audioTracks.isNotEmpty ? audioTracks.first : null;
-
-  AudioTrackInfo? trackBySelection({
-    int? audioStreamIndex,
-    int? containerIndex,
-  }) {
-    if (audioTracks.isEmpty) return null;
-    if (audioStreamIndex != null) {
-      for (final t in audioTracks) {
-        if (t.audioStreamIndex == audioStreamIndex) return t;
-      }
-    }
-    if (containerIndex != null) {
-      for (final t in audioTracks) {
-        if (t.index == containerIndex) return t;
-      }
-    }
-    return audioTracks.first;
-  }
 
   String get formattedDuration {
     final hours = duration.inHours;
@@ -184,27 +141,20 @@ class MediaFile {
   }
 
   String get resolutionString {
-    if (videoWidth != null && videoHeight != null && videoWidth! > 0 && videoHeight! > 0) {
+    if (videoWidth != null && videoHeight != null) {
       return '${videoWidth}x$videoHeight';
     }
     return '';
   }
 
   MediaFile copyWith({
-    String? contentUri,
-    double? frameRate,
-    int? videoBitrateKbps,
-    String? containerFormat,
     String? thumbnailPath,
     List<AudioTrackInfo>? audioTracks,
-    List<SubtitleTrackInfo>? subtitleTracks,
-    AudioMetadataTags? embeddedTags,
     bool? isCorrupted,
     String? validationError,
   }) {
     return MediaFile(
       path: path,
-      contentUri: contentUri ?? this.contentUri,
       fileName: fileName,
       sizeBytes: sizeBytes,
       duration: duration,
@@ -212,15 +162,11 @@ class MediaFile {
       videoWidth: videoWidth,
       videoHeight: videoHeight,
       videoCodec: videoCodec,
-      frameRate: frameRate ?? this.frameRate,
-      videoBitrateKbps: videoBitrateKbps ?? this.videoBitrateKbps,
-      containerFormat: containerFormat ?? this.containerFormat,
       audioTracks: audioTracks ?? this.audioTracks,
-      subtitleTracks: subtitleTracks ?? this.subtitleTracks,
-      embeddedTags: embeddedTags ?? this.embeddedTags,
       thumbnailPath: thumbnailPath ?? this.thumbnailPath,
       isCorrupted: isCorrupted ?? this.isCorrupted,
       validationError: validationError ?? this.validationError,
     );
   }
 }
+

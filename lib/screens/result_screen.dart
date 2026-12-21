@@ -4,8 +4,9 @@ import 'package:open_filex/open_filex.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/conversion_job.dart';
 import '../services/audio_player_service.dart';
+import '../utils/app_transitions.dart';
 import 'audio_player_screen.dart';
-import 'main_navigation_shell.dart';
+import 'home_screen.dart';
 
 class ResultScreen extends StatelessWidget {
   final ConversionJob job;
@@ -48,7 +49,11 @@ class ResultScreen extends StatelessWidget {
     final success = await audioService.playSingleFile(job.finalOutputPath);
 
     if (success && context.mounted) {
-      await AudioPlayerScreen.open(context, filePath: job.finalOutputPath);
+      Navigator.of(context).push(
+        AppTransitions.slideFadeRoute(
+          AudioPlayerScreen(filePath: job.finalOutputPath),
+        ),
+      );
     }
   }
 
@@ -82,14 +87,10 @@ class ResultScreen extends StatelessWidget {
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
           onPressed: () {
-            if (Navigator.of(context).canPop()) {
-              Navigator.of(context).pop();
-            } else {
-              Navigator.of(context).pushAndRemoveUntil(
-                MaterialPageRoute(builder: (_) => const MainNavigationShell()),
-                (route) => false,
-              );
-            }
+            Navigator.of(context).pushAndRemoveUntil(
+              MaterialPageRoute(builder: (_) => const HomeScreen()),
+              (route) => false,
+            );
           },
         ),
       ),
@@ -242,10 +243,13 @@ class ResultScreen extends StatelessWidget {
 
             OutlinedButton.icon(
               onPressed: () {
-                Navigator.of(context).popUntil((route) => route.isFirst);
+                Navigator.of(context).pushAndRemoveUntil(
+                  MaterialPageRoute(builder: (_) => const HomeScreen()),
+                  (route) => false,
+                );
               },
               icon: const Icon(Icons.home_rounded),
-              label: const Text('Done & Return'),
+              label: const Text('Return to Home'),
             ),
             const SizedBox(height: 24),
           ],

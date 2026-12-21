@@ -348,20 +348,19 @@ class _DesktopSettingsScreenState extends State<DesktopSettingsScreen> {
                       children: [
                         Text('Theme Preference', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
                         SizedBox(height: 2),
-                        Text('Choose System, Light, Dark, or AMOLED Black styling', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                        Text('Choose between Dark, Light, or System styling', style: TextStyle(fontSize: 12, color: Colors.grey)),
                       ],
                     ),
                   ),
-                  SegmentedButton<AppThemePreference>(
+                  SegmentedButton<ThemeMode>(
                     segments: const [
-                      ButtonSegment(value: AppThemePreference.system, label: Text('System')),
-                      ButtonSegment(value: AppThemePreference.light, label: Text('Light')),
-                      ButtonSegment(value: AppThemePreference.dark, label: Text('Dark')),
-                      ButtonSegment(value: AppThemePreference.amoled, label: Text('AMOLED')),
+                      ButtonSegment(value: ThemeMode.system, label: Text('System')),
+                      ButtonSegment(value: ThemeMode.light, label: Text('Light')),
+                      ButtonSegment(value: ThemeMode.dark, label: Text('Dark')),
                     ],
-                    selected: {appState.themePreference},
+                    selected: {appState.themeMode},
                     onSelectionChanged: (set) {
-                      appState.setThemePreference(set.first);
+                      appState.setThemeMode(set.first);
                     },
                   ),
                 ],

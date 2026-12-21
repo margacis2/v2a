@@ -84,7 +84,7 @@ class BitrateSelectorWidget extends StatelessWidget {
           ),
         ],
       ),
-    ).then((_) => controller.dispose());
+    );
   }
 
   @override

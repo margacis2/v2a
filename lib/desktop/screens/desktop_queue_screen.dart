@@ -29,7 +29,7 @@ class DesktopQueueScreen extends StatelessWidget {
     final queue = Provider.of<JobQueueService>(context);
 
     final jobs = queue.jobs;
-    final activeCount = queue.activeJobCount;
+    final activeCount = jobs.where((j) => j.status == JobStatus.running || j.status == JobStatus.queued).length;
 
     return Scaffold(
       backgroundColor: isDark ? const Color(0xFF13151B) : const Color(0xFFF8FAFC),
@@ -86,29 +86,7 @@ class DesktopQueueScreen extends StatelessWidget {
                 Row(
                   children: [
                     OutlinedButton.icon(
-                      onPressed: queue.isQueuePaused ? queue.resumeQueue : queue.pauseQueue,
-                      icon: Icon(queue.isQueuePaused ? Icons.play_arrow_rounded : Icons.pause_rounded, size: 16),
-                      label: Text(queue.isQueuePaused ? 'Resume Queue' : 'Pause Queue'),
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    if (jobs.any((j) => j.status == JobStatus.failed || j.status == JobStatus.interrupted)) ...[
-                      OutlinedButton.icon(
-                        onPressed: queue.retryAllFailed,
-                        icon: const Icon(Icons.refresh_rounded, size: 16),
-                        label: const Text('Retry Failed'),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                    ],
-                    OutlinedButton.icon(
-                      onPressed: jobs.any((j) => j.status.isFinished)
+                      onPressed: jobs.any((j) => j.status == JobStatus.completed)
                           ? () => queue.clearCompleted()
                           : null,
                       icon: const Icon(Icons.cleaning_services_rounded, size: 16),
@@ -346,7 +324,7 @@ class DesktopQueueScreen extends StatelessWidget {
             child: LinearProgressIndicator(
               value: job.status == JobStatus.completed
                   ? 1.0
-                  : (job.status == JobStatus.running ? job.progress.clamp(0.0, 1.0) : (job.status.isRunningStage ? null : 0.0)),
+                  : (job.status == JobStatus.running ? job.progress : (job.status == JobStatus.queued ? null : 0.0)),
               minHeight: 6,
               backgroundColor: isDark ? const Color(0xFF2E3440) : const Color(0xFFE2E8F0),
               valueColor: AlwaysStoppedAnimation<Color>(statusColor),

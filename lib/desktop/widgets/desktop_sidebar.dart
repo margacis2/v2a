@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../../models/app_info.dart';
+import '../../models/conversion_job.dart';
 import '../../services/job_queue_service.dart';
 
 class DesktopSidebar extends StatelessWidget {
@@ -18,21 +18,21 @@ class DesktopSidebar extends StatelessWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final queue = Provider.of<JobQueueService>(context);
-    final activeJobCount = queue.activeJobCount;
+    final activeJobCount = queue.jobs.where((j) => j.status == JobStatus.running || j.status == JobStatus.queued).length;
 
     final navItems = [
       _NavItem(icon: Icons.dashboard_rounded, label: 'Home'),
-      _NavItem(icon: Icons.swap_horiz_rounded, label: 'Convert Studio'),
+      _NavItem(icon: Icons.swap_horiz_rounded, label: 'Convert'),
       _NavItem(
         icon: Icons.view_list_rounded,
         label: 'Queue',
         badgeCount: activeJobCount,
       ),
-      _NavItem(icon: Icons.graphic_eq_rounded, label: 'Audio Editor'),
+      _NavItem(icon: Icons.content_cut_rounded, label: 'Trimmer'),
       _NavItem(icon: Icons.headphones_rounded, label: 'Audio Player'),
-      _NavItem(icon: Icons.library_music_rounded, label: 'Library'),
+      _NavItem(icon: Icons.history_rounded, label: 'History'),
       _NavItem(icon: Icons.settings_rounded, label: 'Settings'),
-      _NavItem(icon: Icons.info_outline_rounded, label: 'About & Updates'),
+      _NavItem(icon: Icons.info_outline_rounded, label: 'About'),
     ];
 
     final bgColor = isDark ? const Color(0xFF1E222B) : const Color(0xFFF1F5F9);
@@ -100,9 +100,9 @@ class DesktopSidebar extends StatelessWidget {
                             color: const Color(0xFF2563EB).withValues(alpha: 0.15),
                             borderRadius: BorderRadius.circular(4),
                           ),
-                          child: Text(
-                            'v${AppInfo.version}',
-                            style: const TextStyle(
+                          child: const Text(
+                            'v1.2.0',
+                            style: TextStyle(
                               fontSize: 10,
                               fontWeight: FontWeight.w700,
                               color: Color(0xFF2563EB),

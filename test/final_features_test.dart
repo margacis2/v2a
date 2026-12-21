@@ -85,7 +85,7 @@ void main() {
 
       // 6. Music
       final music = ConversionPreset.music;
-      expect(music.format, equals(AudioFormat.m4a));
+      expect(music.format, equals(AudioFormat.aac));
       expect(music.bitrate, equals(256));
       expect(music.sampleRate, equals(48000));
       expect(music.channelMode, equals(ChannelMode.stereo));

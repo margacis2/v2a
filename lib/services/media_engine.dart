@@ -44,7 +44,7 @@ abstract class MediaEngine {
     int targetSampleCount = 100,
   });
 
-  /// Trim audio file with precise timestamps and optional fades
+  /// Trim audio file with precise timestamps
   Future<ConversionResult> trimAudioFile({
     required String sourcePath,
     required String outputDirectory,
@@ -54,8 +54,6 @@ abstract class MediaEngine {
     required int endMs,
     double volumeGainDb = 0.0,
     bool normalizeLoudness = false,
-    double fadeInSec = 0.0,
-    double fadeOutSec = 0.0,
     void Function(double progress)? onProgress,
   });
 
@@ -67,6 +65,7 @@ abstract class MediaEngine {
   });
 }
 
+/// Adapter that forwards calls on Android to existing ConversionEngine and MediaMetadataService
 class _AndroidMediaEngineAdapter implements MediaEngine {
   @override
   Future<bool> initialize() async => true;
@@ -76,6 +75,7 @@ class _AndroidMediaEngineAdapter implements MediaEngine {
 
   @override
   Future<MediaFile> inspectMedia(String filePath) async {
+    // Uses existing Android MediaMetadataService
     return ConversionEngine().analyzeMediaFileMobile(filePath);
   }
 
@@ -113,8 +113,6 @@ class _AndroidMediaEngineAdapter implements MediaEngine {
     required int endMs,
     double volumeGainDb = 0.0,
     bool normalizeLoudness = false,
-    double fadeInSec = 0.0,
-    double fadeOutSec = 0.0,
     void Function(double progress)? onProgress,
   }) {
     return ConversionEngine().trimAudioFile(
@@ -126,8 +124,6 @@ class _AndroidMediaEngineAdapter implements MediaEngine {
       endMs: endMs,
       volumeGainDb: volumeGainDb,
       normalizeLoudness: normalizeLoudness,
-      fadeInSec: fadeInSec,
-      fadeOutSec: fadeOutSec,
       onProgress: onProgress,
     );
   }
@@ -141,3 +137,4 @@ class _AndroidMediaEngineAdapter implements MediaEngine {
     return null;
   }
 }
+

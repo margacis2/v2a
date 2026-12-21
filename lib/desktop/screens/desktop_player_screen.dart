@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
@@ -27,9 +26,6 @@ class _DesktopPlayerScreenState extends State<DesktopPlayerScreen> {
   double _playbackSpeed = 1.0;
 
   List<String> _recentConversions = [];
-  StreamSubscription<PlayerState>? _stateSub;
-  StreamSubscription<Duration?>? _durSub;
-  StreamSubscription<Duration>? _posSub;
 
   @override
   void initState() {
@@ -39,24 +35,21 @@ class _DesktopPlayerScreenState extends State<DesktopPlayerScreen> {
       _loadTrack(widget.initialFilePath!);
     }
 
-    _stateSub = _player.playerStateStream.listen((state) {
+    _player.playerStateStream.listen((state) {
       if (mounted) setState(() => _isPlaying = state.playing);
     });
 
-    _durSub = _player.durationStream.listen((d) {
+    _player.durationStream.listen((d) {
       if (mounted && d != null) setState(() => _duration = d);
     });
 
-    _posSub = _player.positionStream.listen((pos) {
+    _player.positionStream.listen((pos) {
       if (mounted) setState(() => _position = pos);
     });
   }
 
   @override
   void dispose() {
-    _stateSub?.cancel();
-    _durSub?.cancel();
-    _posSub?.cancel();
     _player.dispose();
     super.dispose();
   }
