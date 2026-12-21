@@ -11,7 +11,9 @@ import '../providers/app_state_provider.dart';
 import '../services/feedback_service.dart';
 import '../services/output_manager.dart';
 import '../services/storage_service.dart';
+import '../services/update_service.dart';
 import '../utils/app_transitions.dart';
+import '../widgets/update_dialog.dart';
 import 'onboarding_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -27,11 +29,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
   FolderStorageInfo? _v2aFolderStorage;
   bool _isLoadingStorage = true;
   String? _storageError;
+  bool _autoUpdateEnabled = true;
+  bool _isCheckingUpdate = false;
 
   @override
   void initState() {
     super.initState();
     _loadStorageStats();
+    _loadUpdatePreference();
+  }
+
+  Future<void> _loadUpdatePreference() async {
+    final enabled = await UpdateService.isAutoUpdateEnabled();
+    if (mounted) {
+      setState(() => _autoUpdateEnabled = enabled);
+    }
+  }
+
+  Future<void> _checkForUpdates() async {
+    if (_isCheckingUpdate) return;
+    AppHaptics.tap();
+    setState(() => _isCheckingUpdate = true);
+    final result = await UpdateService.checkForUpdates();
+    if (!mounted) return;
+    setState(() => _isCheckingUpdate = false);
+
+    if (result.error != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(result.error!)),
+      );
+      return;
+    }
+
+    if (result.hasUpdate) {
+      await UpdateDialog.show(context, result);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('You are up to date (v${result.currentVersion}).')),
+      );
+    }
   }
 
   Future<void> _loadStorageStats() async {
@@ -624,7 +660,52 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const ListTile(
                   leading: Icon(Icons.verified_rounded, color: Colors.green),
                   title: Text('V2A Audio Converter', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-                  subtitle: Text('Version 1.2.0 • Professional Edition', style: TextStyle(fontSize: 12)),
+                  subtitle: Text('Version ${UpdateService.currentVersion}', style: TextStyle(fontSize: 12)),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: _isCheckingUpdate
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(Icons.system_update_rounded, color: theme.colorScheme.primary),
+                  title: const Text('Check for Updates', style: TextStyle(fontSize: 14)),
+                  subtitle: Text(
+                    _isCheckingUpdate ? 'Checking GitHub Releases…' : 'Official releases from GitHub',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _isCheckingUpdate ? null : _checkForUpdates,
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: Icon(Icons.autorenew_rounded, color: theme.colorScheme.primary),
+                  title: const Text('Auto-check for updates', style: TextStyle(fontSize: 14)),
+                  subtitle: const Text('Automatically check on app launch', style: TextStyle(fontSize: 12)),
+                  value: _autoUpdateEnabled,
+                  onChanged: (val) async {
+                    AppHaptics.tap();
+                    setState(() => _autoUpdateEnabled = val);
+                    await UpdateService.setAutoUpdateEnabled(val);
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.code_rounded),
+                  title: const Text('GitHub Repository', style: TextStyle(fontSize: 14)),
+                  subtitle: const Text(UpdateService.githubRepoUrl, style: TextStyle(fontSize: 12)),
+                  trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                  onTap: () => UpdateService.openUrl(UpdateService.githubRepoUrl),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.person_outline_rounded),
+                  title: const Text('Developer GitHub Profile', style: TextStyle(fontSize: 14)),
+                  subtitle: const Text(UpdateService.githubProfileUrl, style: TextStyle(fontSize: 12)),
+                  trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                  onTap: () => UpdateService.openUrl(UpdateService.githubProfileUrl),
                 ),
                 const Divider(height: 1),
                 ListTile(

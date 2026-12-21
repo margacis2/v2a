@@ -9,7 +9,9 @@ import '../models/conversion_job.dart';
 import '../services/audio_player_service.dart';
 import '../services/database_service.dart';
 import '../services/job_queue_service.dart';
+import '../services/update_service.dart';
 import '../utils/app_transitions.dart';
+import '../widgets/update_dialog.dart';
 import '../widgets/v2a_logo_widget.dart';
 import 'active_jobs_screen.dart';
 import 'audio_player_screen.dart';
@@ -34,6 +36,16 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _loadRecents();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeAutoCheckUpdate());
+  }
+
+  Future<void> _maybeAutoCheckUpdate() async {
+    if (!await UpdateService.shouldAutoCheckNow()) return;
+    final result = await UpdateService.checkForUpdates();
+    if (!mounted) return;
+    if (result.error == null && result.hasUpdate) {
+      await UpdateDialog.show(context, result);
+    }
   }
 
   Future<void> _loadRecents() async {
