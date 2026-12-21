@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
+import '../core/design_tokens.dart';
+import '../core/haptics.dart';
 import '../models/conversion_config.dart';
 import '../providers/app_state_provider.dart';
 import '../services/feedback_service.dart';
@@ -152,6 +154,114 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         children: [
+          _buildSectionHeader('Appearance & Haptics', theme),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(V2ADesignTokens.s16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SegmentedButton<ThemeMode>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(value: ThemeMode.system, label: Text('System')),
+                      ButtonSegment(value: ThemeMode.light, label: Text('Light')),
+                      ButtonSegment(value: ThemeMode.dark, label: Text('Dark')),
+                    ],
+                    selected: {appState.themeMode},
+                    onSelectionChanged: (sel) {
+                      AppHaptics.tap();
+                      appState.setThemeMode(sel.first);
+                    },
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('AMOLED Black'),
+                    subtitle: const Text('True black background in dark mode'),
+                    value: appState.isAmoledBlack,
+                    onChanged: (v) {
+                      AppHaptics.tap();
+                      appState.setAmoledBlack(v);
+                    },
+                  ),
+                  const SizedBox(height: V2ADesignTokens.s8),
+                  Text('Accent Theme', style: theme.textTheme.labelLarge),
+                  const SizedBox(height: V2ADesignTokens.s8),
+                  Wrap(
+                    spacing: V2ADesignTokens.s8,
+                    runSpacing: V2ADesignTokens.s8,
+                    children: V2ADesignTokens.accentThemes.map((accent) {
+                      final selected = appState.accentThemeId == accent.id;
+                      return ChoiceChip(
+                        avatar: CircleAvatar(backgroundColor: accent.seedColor, radius: 8),
+                        label: Text(accent.name),
+                        selected: selected,
+                        onSelected: (_) => appState.setAccentThemeId(accent.id),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: V2ADesignTokens.s12),
+                  Container(
+                    padding: const EdgeInsets.all(V2ADesignTokens.s12),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(V2ADesignTokens.radiusSm),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.palette_outlined, color: theme.colorScheme.onPrimaryContainer),
+                        const SizedBox(width: V2ADesignTokens.s8),
+                        Expanded(
+                          child: Text(
+                            'Preview: ${appState.accentTheme.name} theme active',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              color: theme.colorScheme.onPrimaryContainer,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: V2ADesignTokens.s24),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Haptic feedback'),
+                    value: appState.hapticsEnabled,
+                    onChanged: appState.setHapticsEnabled,
+                  ),
+                  if (appState.hapticsEnabled) ...[
+                    SegmentedButton<HapticStrength>(
+                      showSelectedIcon: false,
+                      segments: HapticStrength.values
+                          .map((s) => ButtonSegment(value: s, label: Text(s.label)))
+                          .toList(),
+                      selected: {appState.hapticStrength},
+                      onSelectionChanged: (sel) => appState.setHapticStrength(sel.first),
+                    ),
+                    const SizedBox(height: V2ADesignTokens.s8),
+                    Row(
+                      children: [
+                        FilledButton.tonalIcon(
+                          onPressed: AppHaptics.playTestSequence,
+                          icon: const Icon(Icons.vibration_rounded, size: 18),
+                          label: const Text('Test haptics'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: V2ADesignTokens.s4),
+                    Text(
+                      'If you feel nothing, enable Touch feedback in Android Sound & vibration settings.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: V2ADesignTokens.s12),
           // Priority 1: Real-time Device & Output Storage Overview
           _buildSectionHeader('Device Storage & Capacity', theme),
           Card(

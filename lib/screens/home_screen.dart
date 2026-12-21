@@ -1,9 +1,11 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:share_plus/share_plus.dart';
+import '../core/design_tokens.dart';
 import '../models/conversion_config.dart';
 import '../models/conversion_job.dart';
-import '../providers/app_state_provider.dart';
 import '../services/audio_player_service.dart';
 import '../services/database_service.dart';
 import '../services/job_queue_service.dart';
@@ -29,498 +31,437 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isLoadingRecents = true;
 
   @override
-  void dispose() {
-    try {
-      Provider.of<AppStateProvider>(context, listen: false).stopPerformanceMonitoring();
-    } catch (_) {}
-    super.dispose();
-  }
-
-  @override
   void initState() {
     super.initState();
     _loadRecents();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        Provider.of<AppStateProvider>(context, listen: false).startPerformanceMonitoring();
+  }
+
+  Future<void> _loadRecents() async {
+    if (mounted) setState(() => _isLoadingRecents = true);
+    final history = await _db.getHistory();
+    if (!mounted) return;
+    setState(() {
+      _recentConversions = history.take(5).toList();
+      _isLoadingRecents = false;
+    });
+  }
+
+  void _openFilePicker({required bool isBatch}) {
+    HapticFeedback.lightImpact();
+    Navigator.of(context)
+        .push(
+          AppTransitions.slideFadeRoute(
+            FilePickerScreen(isBatchMode: isBatch),
+          ),
+        )
+        .then((_) => _loadRecents());
+  }
+
+  void _openTrimmer() {
+    HapticFeedback.lightImpact();
+    Navigator.of(context)
+        .push(AppTransitions.slideFadeRoute(const StandaloneTrimmerScreen()))
+        .then((_) => _loadRecents());
+  }
+
+  void _openPresetsSheet() {
+    HapticFeedback.lightImpact();
+    showModalBottomSheet<ConversionPreset>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(
+            V2ADesignTokens.s16,
+            V2ADesignTokens.s4,
+            V2ADesignTokens.s16,
+            V2ADesignTokens.s24,
+          ),
+          children: [
+            Text(
+              'Choose a preset',
+              style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+            ),
+            const SizedBox(height: V2ADesignTokens.s8),
+            ...ConversionPreset.values
+                .where((p) => p != ConversionPreset.custom)
+                .map(
+                  (preset) => ListTile(
+                    leading: const Icon(Icons.bolt_rounded),
+                    title: Text(preset.label, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(preset.description, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    onTap: () => Navigator.of(ctx).pop(preset),
+                  ),
+                ),
+          ],
+        ),
+      ),
+    ).then((preset) {
+      if (preset != null && mounted) {
+        _openFilePicker(isBatch: false);
       }
     });
   }
 
-  Future<void> _loadRecents() async {
-    setState(() => _isLoadingRecents = true);
-    final history = await _db.getHistory();
-    if (mounted) {
-      setState(() {
-        _recentConversions = history.take(5).toList();
-        _isLoadingRecents = false;
-      });
-    }
-  }
-
-  void _openFilePicker({required bool isBatch}) {
-    Navigator.of(context).push(
-      AppTransitions.slideFadeRoute(FilePickerScreen(isBatchMode: isBatch)),
-    ).then((_) => _loadRecents());
-  }
-
-  void _playAudio(ConversionJob job) async {
+  Future<void> _playAudio(ConversionJob job) async {
     final file = File(job.finalOutputPath);
     if (!await file.exists()) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Audio file no longer exists at original location')),
+          const SnackBar(content: Text('Audio file no longer exists.')),
         );
       }
       return;
     }
 
-    final audioService = AudioPlayerService();
-    final ok = await audioService.playSingleFile(job.finalOutputPath);
+    final ok = await AudioPlayerService().playSingleFile(job.finalOutputPath);
     if (ok && mounted) {
-      Navigator.of(context).push(
-        AppTransitions.slideFadeRoute(AudioPlayerScreen(filePath: job.finalOutputPath)),
+      await Navigator.of(context).push(
+        AppTransitions.slideFadeRoute(
+          AudioPlayerScreen(filePath: job.finalOutputPath),
+        ),
       );
     }
+  }
+
+  Future<void> _shareAudio(ConversionJob job) async {
+    final file = File(job.finalOutputPath);
+    if (!await file.exists()) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Audio file no longer exists.')),
+        );
+      }
+      return;
+    }
+    await SharePlus.instance.share(
+      ShareParams(files: [XFile(job.finalOutputPath)], text: job.requestedFileName),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final appState = Provider.of<AppStateProvider>(context);
-    final queueService = Provider.of<JobQueueService>(context);
-    final stats = appState.performanceStats;
+    final colors = theme.colorScheme;
 
     return Scaffold(
       appBar: AppBar(
-        title: const V2ALogo(size: 32, showText: true),
+        title: const V2ALogo(size: 30, showText: true),
         actions: [
-          // Active Queue Badge Icon
-          Stack(
-            alignment: Alignment.center,
-            children: [
-              IconButton(
-                icon: const Icon(Icons.playlist_play_rounded),
-                tooltip: 'Active Queue',
-                onPressed: () {
-                  Navigator.of(context).push(
-                    AppTransitions.slideFadeRoute(const ActiveJobsScreen()),
-                  ).then((_) => _loadRecents());
-                },
+          Selector<JobQueueService, int>(
+            selector: (_, q) => q.activeJobCount,
+            builder: (context, activeCount, _) => IconButton(
+              icon: Badge(
+                isLabelVisible: activeCount > 0,
+                label: Text('$activeCount'),
+                child: const Icon(Icons.playlist_play_rounded),
               ),
-              if (queueService.activeJobCount > 0)
-                Positioned(
-                  right: 8,
-                  top: 8,
-                  child: Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
-                    constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
-                    child: Text(
-                      '${queueService.activeJobCount}',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                ),
-            ],
+              tooltip: 'Queue',
+              onPressed: () {
+                Navigator.of(context)
+                    .push(AppTransitions.slideFadeRoute(const ActiveJobsScreen()))
+                    .then((_) => _loadRecents());
+              },
+            ),
           ),
           IconButton(
             icon: const Icon(Icons.history_rounded),
             tooltip: 'History',
             onPressed: () {
-              Navigator.of(context).push(
-                AppTransitions.slideFadeRoute(const HistoryScreen()),
-              ).then((_) => _loadRecents());
+              Navigator.of(context)
+                  .push(AppTransitions.slideFadeRoute(const HistoryScreen()))
+                  .then((_) => _loadRecents());
             },
           ),
           IconButton(
             icon: const Icon(Icons.settings_outlined),
             tooltip: 'Settings',
             onPressed: () {
-              Navigator.of(context).push(
-                AppTransitions.slideFadeRoute(const SettingsScreen()),
-              );
+              Navigator.of(context)
+                  .push(AppTransitions.slideFadeRoute(const SettingsScreen()));
             },
           ),
         ],
       ),
       body: RefreshIndicator(
         onRefresh: _loadRecents,
-        child: SingleChildScrollView(
+        child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Active Conversion Alert Banner
-              if (queueService.isProcessing && queueService.activeJob != null) ...[
-                InkWell(
-                  onTap: () {
-                    Navigator.of(context).push(
-                      AppTransitions.slideFadeRoute(const ActiveJobsScreen()),
-                    );
-                  },
-                  borderRadius: BorderRadius.circular(14),
-                  child: Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.primary.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: theme.colorScheme.primary.withValues(alpha: 0.3)),
+          padding: const EdgeInsets.all(V2ADesignTokens.s16),
+          children: [
+            // Active conversion banner (only rebuilds when queue state changes)
+            Selector<JobQueueService, ConversionJob?>(
+              selector: (_, q) => q.isProcessing ? q.activeJob : null,
+              builder: (context, activeJob, _) {
+                if (activeJob == null) return const SizedBox.shrink();
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: V2ADesignTokens.s16),
+                  child: Card(
+                    color: colors.primaryContainer,
+                    child: ListTile(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(V2ADesignTokens.radiusMd),
+                      ),
+                      leading: const SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                      ),
+                      title: Text(
+                        activeJob.requestedFileName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: Text(
+                        '${(activeJob.progress * 100).toStringAsFixed(0)}% • ${activeJob.speedRatio.toStringAsFixed(1)}x',
+                      ),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () {
+                        Navigator.of(context).push(
+                          AppTransitions.slideFadeRoute(const ActiveJobsScreen()),
+                        );
+                      },
                     ),
-                    child: Row(
-                      children: [
-                        const SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: CircularProgressIndicator(strokeWidth: 2.5),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Converting: ${queueService.activeJob!.requestedFileName}',
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '${(queueService.activeJob!.progress * 100).toStringAsFixed(0)}% • ${queueService.activeJob!.speedRatio.toStringAsFixed(1)}x speed',
-                                style: TextStyle(fontSize: 11, color: theme.colorScheme.primary),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const Icon(Icons.arrow_forward_ios_rounded, size: 14),
-                      ],
+                  ),
+                );
+              },
+            ),
+
+            // Single obvious primary action
+            Semantics(
+              button: true,
+              label: 'Choose video to convert to audio',
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(60),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(V2ADesignTokens.radiusMd),
+                  ),
+                  textStyle: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                onPressed: () => _openFilePicker(isBatch: false),
+                icon: const Icon(Icons.video_library_rounded, size: 24),
+                label: const Text('Choose video', maxLines: 1),
+              ),
+            ),
+
+            const SizedBox(height: V2ADesignTokens.s12),
+
+            // Secondary row: Batch, Trimmer, Presets (single-line labels)
+            Row(
+              children: [
+                Expanded(
+                  child: _SecondaryActionTile(
+                    icon: Icons.layers_rounded,
+                    label: 'Batch',
+                    onTap: () => _openFilePicker(isBatch: true),
+                  ),
+                ),
+                const SizedBox(width: V2ADesignTokens.s8),
+                Expanded(
+                  child: _SecondaryActionTile(
+                    icon: Icons.content_cut_rounded,
+                    label: 'Trimmer',
+                    onTap: _openTrimmer,
+                  ),
+                ),
+                const SizedBox(width: V2ADesignTokens.s8),
+                Expanded(
+                  child: _SecondaryActionTile(
+                    icon: Icons.tune_rounded,
+                    label: 'Presets',
+                    onTap: _openPresetsSheet,
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: V2ADesignTokens.s24),
+
+            // Recent conversions header
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Recent conversions',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
-                const SizedBox(height: 14),
+                TextButton(
+                  onPressed: () {
+                    Navigator.of(context)
+                        .push(AppTransitions.slideFadeRoute(const HistoryScreen()))
+                        .then((_) => _loadRecents());
+                  },
+                  child: const Text('See all'),
+                ),
               ],
+            ),
 
-              // Hardware Performance Strip (Priority 1: Overflow Proof Wrap)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF1E222A) : Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: theme.dividerColor.withValues(alpha: 0.5)),
-                ),
-                child: Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 12,
-                  runSpacing: 4,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.memory_rounded, size: 16, color: theme.colorScheme.primary),
-                        const SizedBox(width: 6),
-                        Text(
-                          'RAM: ${stats.appRamFormatted}',
-                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
-                        ),
-                      ],
-                    ),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.bolt_rounded, size: 16, color: Colors.green),
-                        const SizedBox(width: 4),
-                        Text(
-                          'FFmpeg Ready',
-                          style: TextStyle(fontSize: 11, color: Colors.green[700], fontWeight: FontWeight.w600),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
+            const SizedBox(height: V2ADesignTokens.s4),
 
-              // Action Cards: Responsive Layout (Priority 1 & 3: Standalone Audio Trimmer Added)
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final isVeryNarrow = constraints.maxWidth < 340;
-                  if (isVeryNarrow) {
-                    return Column(
-                      children: [
-                        _buildActionCard(
-                          theme: theme,
-                          icon: Icons.video_library_rounded,
-                          title: 'Extract Audio',
-                          subtitle: 'Single video with preview & track selector',
-                          color: theme.colorScheme.primary,
-                          onTap: () => _openFilePicker(isBatch: false),
-                        ),
-                        const SizedBox(height: 10),
-                        _buildActionCard(
-                          theme: theme,
-                          icon: Icons.auto_awesome_motion_rounded,
-                          title: 'Batch Convert',
-                          subtitle: 'Process multiple videos in background queue',
-                          color: const Color(0xFF00ACC1),
-                          onTap: () => _openFilePicker(isBatch: true),
-                        ),
-                        const SizedBox(height: 10),
-                        _buildActionCard(
-                          theme: theme,
-                          icon: Icons.content_cut_rounded,
-                          title: 'Audio Trimmer',
-                          subtitle: 'Trim existing audio with real waveform & playback',
-                          color: const Color(0xFFE65100),
-                          onTap: () {
-                            Navigator.of(context).push(
-                              AppTransitions.slideFadeRoute(const StandaloneTrimmerScreen()),
-                            ).then((_) => _loadRecents());
-                          },
-                        ),
-                      ],
-                    );
-                  }
-                  return Column(
+            if (_isLoadingRecents)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: V2ADesignTokens.s24),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_recentConversions.isEmpty)
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(V2ADesignTokens.s24),
+                  child: Column(
                     children: [
-                      Row(
+                      Icon(
+                        Icons.audiotrack_rounded,
+                        size: 36,
+                        color: colors.onSurfaceVariant,
+                      ),
+                      const SizedBox(height: V2ADesignTokens.s8),
+                      Text(
+                        'Your converted audio files will show up here.',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              ..._recentConversions.map(
+                (job) => Card(
+                  margin: const EdgeInsets.only(bottom: V2ADesignTokens.s8),
+                  child: ListTile(
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: V2ADesignTokens.s12,
+                      vertical: V2ADesignTokens.s4,
+                    ),
+                    title: Text(
+                      job.requestedFileName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Padding(
+                      padding: const EdgeInsets.only(top: V2ADesignTokens.s4),
+                      child: Row(
                         children: [
-                          Expanded(
-                            child: _buildActionCard(
-                              theme: theme,
-                              icon: Icons.video_library_rounded,
-                              title: 'Extract Audio',
-                              subtitle: 'Single video with preview & track selector',
-                              color: theme.colorScheme.primary,
-                              onTap: () => _openFilePicker(isBatch: false),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: V2ADesignTokens.s8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.secondaryContainer,
+                              borderRadius: BorderRadius.circular(V2ADesignTokens.radiusSm),
+                            ),
+                            child: Text(
+                              job.format.extension.toUpperCase(),
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: colors.onSecondaryContainer,
+                              ),
                             ),
                           ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: _buildActionCard(
-                              theme: theme,
-                              icon: Icons.auto_awesome_motion_rounded,
-                              title: 'Batch Convert',
-                              subtitle: 'Process multiple videos in background queue',
-                              color: const Color(0xFF00ACC1),
-                              onTap: () => _openFilePicker(isBatch: true),
+                          const SizedBox(width: V2ADesignTokens.s8),
+                          Flexible(
+                            child: Text(
+                              job.formattedOutputSize,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall,
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 10),
-                      _buildActionCard(
-                        theme: theme,
-                        icon: Icons.content_cut_rounded,
-                        title: 'Audio Trimmer',
-                        subtitle: 'Trim existing audio files with real waveform visualizer & playback',
-                        color: const Color(0xFFE65100),
-                        onTap: () {
-                          Navigator.of(context).push(
-                            AppTransitions.slideFadeRoute(const StandaloneTrimmerScreen()),
-                          ).then((_) => _loadRecents());
-                        },
-                      ),
-                    ],
-                  );
-                },
-              ),
-              const SizedBox(height: 18),
-
-              // Quick Presets Bar (Priority 4: All 8 Presets)
-              Text(
-                'Instant Presets',
-                style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 8),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: ConversionPreset.values
-                      .where((p) => p != ConversionPreset.custom)
-                      .map((preset) => _presetChip(preset, theme))
-                      .toList(),
-                ),
-              ),
-              const SizedBox(height: 20),
-
-              // Recent Conversions Header
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Flexible(
-                    child: Text(
-                      'Recent Conversions',
-                      style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
-                      overflow: TextOverflow.ellipsis,
                     ),
-                  ),
-                  if (_recentConversions.isNotEmpty)
-                    TextButton(
-                      onPressed: () {
-                        Navigator.of(context).push(
-                          AppTransitions.slideFadeRoute(const HistoryScreen()),
-                        ).then((_) => _loadRecents());
-                      },
-                      child: const Text('View All'),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 6),
-
-              // Recent Conversions List
-              if (_isLoadingRecents)
-                const Center(child: Padding(padding: EdgeInsets.all(24.0), child: CircularProgressIndicator()))
-              else if (_recentConversions.isEmpty)
-                Container(
-                  padding: const EdgeInsets.all(24),
-                  decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF1E222A) : Colors.white,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: theme.dividerColor.withValues(alpha: 0.5)),
-                  ),
-                  child: Column(
-                    children: [
-                      Icon(Icons.audiotrack_rounded, size: 48, color: Colors.grey.withValues(alpha: 0.4)),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'No conversions yet',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Tap "Extract Audio" or "Batch Convert" to select your first video.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: Colors.grey[500], fontSize: 13),
-                      ),
-                    ],
-                  ),
-                )
-              else
-                Column(
-                  children: _recentConversions.map((job) {
-                    return Card(
-                      margin: const EdgeInsets.symmetric(vertical: 4),
-                      child: ListTile(
-                        leading: Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.primary.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(8),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Play',
+                          constraints: const BoxConstraints(
+                            minWidth: V2ADesignTokens.minTouchTarget,
+                            minHeight: V2ADesignTokens.minTouchTarget,
                           ),
-                          child: Icon(Icons.music_note_rounded, color: theme.colorScheme.primary, size: 22),
-                        ),
-                        title: Text(
-                          job.requestedFileName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                        ),
-                        subtitle: Text(
-                          '${job.format.label} • ${job.formattedOutputSize}',
-                          style: const TextStyle(fontSize: 11),
-                        ),
-                        trailing: IconButton(
-                          icon: const Icon(Icons.play_circle_fill_rounded, size: 28),
-                          color: theme.colorScheme.primary,
+                          icon: Icon(Icons.play_circle_fill_rounded, color: colors.primary),
                           onPressed: () => _playAudio(job),
                         ),
-                        onTap: () => _playAudio(job),
-                      ),
-                    );
-                  }).toList(),
+                        IconButton(
+                          tooltip: 'Share',
+                          constraints: const BoxConstraints(
+                            minWidth: V2ADesignTokens.minTouchTarget,
+                            minHeight: V2ADesignTokens.minTouchTarget,
+                          ),
+                          icon: const Icon(Icons.share_outlined, size: 20),
+                          onPressed: () => _shareAudio(job),
+                        ),
+                      ],
+                    ),
+                    onTap: () => _playAudio(job),
+                  ),
                 ),
-
-              const SizedBox(height: 24),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildActionCard({
-    required ThemeData theme,
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    required Color color,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: color.withValues(alpha: 0.3)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: color,
-                borderRadius: BorderRadius.circular(10),
               ),
-              child: Icon(icon, color: Colors.white, size: 20),
-            ),
-            const SizedBox(height: 12),
-            Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-            const SizedBox(height: 4),
-            Text(
-              subtitle,
-              style: const TextStyle(fontSize: 11, color: Colors.grey),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
           ],
         ),
       ),
     );
   }
+}
 
-  Widget _presetChip(ConversionPreset preset, ThemeData theme) {
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: ActionChip(
-        avatar: Icon(_presetIcon(preset), size: 14, color: theme.colorScheme.primary),
-        label: Text(preset.label, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
-        onPressed: () {
-          // Open FilePicker to immediately use this preset
-          _openFilePicker(isBatch: false);
-        },
+class _SecondaryActionTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  const _SecondaryActionTile({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Card(
+      margin: EdgeInsets.zero,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(V2ADesignTokens.radiusMd),
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: V2ADesignTokens.minTouchTarget + 16),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: V2ADesignTokens.s8,
+              vertical: V2ADesignTokens.s12,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, color: colors.primary, size: 22),
+                const SizedBox(height: V2ADesignTokens.s4),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
-  }
-
-  IconData _presetIcon(ConversionPreset preset) {
-    switch (preset) {
-      case ConversionPreset.fastestCompatible:
-        return Icons.bolt_rounded;
-      case ConversionPreset.balanced:
-        return Icons.balance_rounded;
-      case ConversionPreset.bestQuality:
-        return Icons.diamond_rounded;
-      case ConversionPreset.smallestPractical:
-        return Icons.folder_zip_rounded;
-      case ConversionPreset.voiceSpeech:
-        return Icons.record_voice_over_rounded;
-      case ConversionPreset.music:
-        return Icons.music_note_rounded;
-      case ConversionPreset.losslessMaster:
-        return Icons.album_rounded;
-      case ConversionPreset.maxCompression:
-        return Icons.compress_rounded;
-      case ConversionPreset.custom:
-        return Icons.tune_rounded;
-    }
   }
 }

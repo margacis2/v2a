@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:window_manager/window_manager.dart';
+import 'core/design_tokens.dart';
+import 'core/haptics.dart';
 import 'desktop/desktop_app_shell.dart';
 import 'providers/app_state_provider.dart';
 import 'screens/splash_screen.dart';
@@ -47,6 +49,7 @@ void main() async {
   final appState = AppStateProvider();
   final queueService = JobQueueService();
   final feedbackService = FeedbackService();
+  await AppHaptics.load();
 
   runApp(
     MultiProvider(
@@ -71,8 +74,16 @@ class V2AApp extends StatelessWidget {
     return MaterialApp(
       title: 'V2A — Video to Audio Converter',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.lightTheme,
-      darkTheme: AppTheme.darkTheme,
+      themeAnimationDuration: V2ADesignTokens.motionFast,
+      theme: AppTheme.buildTheme(
+        brightness: Brightness.light,
+        seedColor: appState.accentTheme.seedColor,
+      ),
+      darkTheme: AppTheme.buildTheme(
+        brightness: Brightness.dark,
+        seedColor: appState.accentTheme.seedColor,
+        amoled: appState.isAmoledBlack,
+      ),
       themeMode: appState.themeMode,
       home: isDesktop ? const DesktopAppShell() : const SplashScreen(),
     );
